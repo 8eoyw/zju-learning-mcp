@@ -376,6 +376,7 @@ def test_routes_and_registration(web):
         response = client.post("/register", json={"redirect_uris": [CALLBACK, uri]})
         assert response.status_code == 400, uri
     for uri in (
+        "https://chatgpt.com/connector_platform_oauth_redirect",
         "http://localhost:9999/callback",
         "https://gemini.google.com/cb",
         "https://oauth-redirect.googleusercontent.com/r/example",

@@ -6,6 +6,15 @@
 
 **推薦 Docker Compose + Caddy**：自動申請和更新 HTTPS 憑證。已有反向代理或希望由系統管理服務時，選 [systemd](#systemd)。兩種方式選一種即可。只有本機課件也能用，不必先登入學校帳號。
 
+## 特色功能
+
+- **多平台官方網頁端直連**：內建 **ChatGPT**、**Claude.ai** 和 **Gemini 網頁版**的 OAuth 回呼白名單，支援動態用戶端註冊（DCR）與 PKCE（S256），不用自建聊天介面；接入步驟見 [連線用戶端](#connect)。
+- **AI 主動按需檢索**：不再需要提前把課件打包上傳。伺服器維護零 token 的 SQLite FTS5 全文索引，模型自己查待辦、搜講義和轉錄、按頁讀取所需內容。
+- **看懂公式與電路圖**：`render_material_pages` 可按頁把 PDF / Office 課件轉為圖片（每次 1–4 頁），適合電路圖、史密斯圓圖和密集公式。
+- **跨對話學習進度追蹤**：自動記錄講解（`delivered`）、互動（`engaged`）、驗證（`verified`）、跳過（`skipped`）與薄弱點，新開對話也能接著學。
+- **單台 VPS 獨立部署**：Docker Compose + Caddy 一鍵起 HTTPS，或裸機 systemd；無需額外後端或資料庫服務。
+- **安全邊界清晰**：單使用者 PBKDF2 通行密語驗證，權杖僅存 SHA-256 雜湊，不暴露 8460 到公網，也不提供自動提交作業的工具。
+
 ## 部署前
 
 - 將自己的網域指向 VPS，確認 A 和已有的 AAAA 記錄正確，允許公用網路存取 TCP 80、443。下文統一用 `mcp.example.com` 舉例。不要把 8460 直接開放到公用網路。
@@ -90,10 +99,12 @@ journalctl -u zju-mcp-sync.service -n 20 --no-pager
 
 定時器在開機兩分鐘後觸發，此後每次任務結束兩小時後再執行。修改週期請調整 `zju-mcp-sync.timer`，執行 `systemctl daemon-reload` 並重啟定時器。修改 `.env` 後重啟 `zju-mcp.service`；下次同步自動讀取新值。只有服務單元會載入該檔案，直接執行 Python 不會自動載入。
 
+<a id="connect"></a>
 ## 連線用戶端
 
 填寫 **`https://mcp.example.com/mcp`**，不是網站根目錄、`/login` 或 `/healthz`。伺服器支援 OAuth 動態用戶端註冊（DCR）和 PKCE，通常無需手動填寫用戶端 ID 或金鑰。
 
+- **ChatGPT（Plus / Pro / Team 等）**：先在 Settings 中開啟 [Developer Mode](https://platform.openai.com/docs/guides/developer-mode)（部分工作區需管理員啟用），再進入 Settings → Apps（或 Plugins）新增自訂 MCP 伺服器：填寫名稱與 `https://mcp.example.com/mcp`，驗證方式選 **OAuth**，確認風險提示後完成授權即可（內建回呼網址：`https://chatgpt.com/connector_platform_oauth_redirect`）。寫入類工具（如記錄學習進度）可能觸發手動確認提示。
 - **[Claude.ai](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp)**：Settings → Connectors → Add custom connector，輸入名稱和 MCP 網址，新增後選擇 Connect。組織帳號可能需要管理員先啟用。
 - **[Gemini 網頁版](https://support.google.com/gemini/answer/17209137)**：Settings → Connected Apps（部分介面在 Personal Intelligence 下）→ Custom apps → Add a custom app，貼上網址，點選 Next。該功能受地區、年齡、語言、個人帳號和歷史紀錄設定限制，學校帳號可能看不到入口。回呼要求見 [Google OAuth 指南](https://developers.google.com/connected-apps/mcp/oauth)。
 - 登入頁上核對自己的網域、用戶端和完整回呼網址，確認後輸入 **MCP 通行密語**。不認識的應用不要授權。連線後可先問「列出已同步的課程」，再按需搜尋和閱讀課件。
@@ -138,7 +149,7 @@ zju-mcp-cli sync-loop
 | `ZJU_SYNC_INTERVAL_SECONDS` | `sync-loop` 等待秒數，預設 7200，最低 300 |
 | `ZJU_SYNC_CMD` / `ZJU_SYNC_CWD` | 預設空，使用內建同步。可用可信的本機指令替換同步流程（不經 shell，單課追加 `--course`；其他內建選項不轉發） |
 | `ZJU_ALLOWED_HOSTS` | 預設允許公開位址的主機名、含埠位址和本機健康檢查；逗號分隔的明確設定值會替換預設清單 |
-| `ZJU_ALLOWED_REDIRECT_PREFIXES` | OAuth 回呼字首清單。預設支援 Claude、Gemini 和本機回呼；建議按實際用戶端限縮到已核對的回呼路徑 |
+| `ZJU_ALLOWED_REDIRECT_PREFIXES` | OAuth 回呼字首清單。預設支援 ChatGPT、Claude、Gemini 和本機回呼；建議按實際用戶端限縮到已核對的回呼路徑 |
 
 ## MCP 工具
 

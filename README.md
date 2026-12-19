@@ -6,6 +6,15 @@
 
 **推荐 Docker Compose + Caddy**：自动申请和续期 HTTPS 证书。已有反向代理或希望由系统管理服务时，选 [systemd](#systemd)。两种方式选一种即可。只有本地课件也能用，不必先登录学校账号。
 
+## 特色功能
+
+- **多平台官方网页端直连**：内置 **ChatGPT**、**Claude.ai** 和 **Gemini 网页版**的 OAuth 回调白名单，支持动态客户端注册（DCR）与 PKCE（S256），不用自建聊天界面；接入步骤见 [连接客户端](#connect)。
+- **AI 主动按需检索**：不再需要提前把课件打包上传。服务器维护零 token 的 SQLite FTS5 全文索引，模型自己查待办、搜讲义和转录、按页读取所需内容。
+- **看懂公式与电路图**：`render_material_pages` 可按页把 PDF / Office 课件转为图片（每次 1–4 页），适合电路图、史密斯圆图和密集公式。
+- **跨对话学习进度追踪**：自动记录讲解（`delivered`）、互动（`engaged`）、验证（`verified`）、跳过（`skipped`）与薄弱点，新开对话也能接着学。
+- **单台 VPS 独立部署**：Docker Compose + Caddy 一键起 HTTPS，或裸机 systemd；无需额外后端或数据库服务。
+- **安全边界清晰**：单用户 PBKDF2 口令鉴权，令牌仅存 SHA-256 哈希，不暴露 8460 到公网，也不提供自动提交作业的工具。
+
 ## 部署前
 
 - 将自己的域名指向 VPS，确认 A 和已有的 AAAA 记录正确，允许公网访问 TCP 80、443。下文统一用 `mcp.example.com` 举例。不要把 8460 直接开放到公网。
@@ -90,10 +99,12 @@ journalctl -u zju-mcp-sync.service -n 20 --no-pager
 
 定时器在开机两分钟后触发，此后每次任务结束两小时后再运行。修改周期请调整 `zju-mcp-sync.timer`，执行 `systemctl daemon-reload` 并重启定时器。修改 `.env` 后重启 `zju-mcp.service`；下次同步自动读取新值。只有服务单元会加载该文件，直接执行 Python 不会自动加载。
 
+<a id="connect"></a>
 ## 连接客户端
 
 填写 **`https://mcp.example.com/mcp`**，不是网站根目录、`/login` 或 `/healthz`。服务器支持 OAuth 动态客户端注册（DCR）和 PKCE，通常无需手动填写客户端 ID 或密钥。
 
+- **ChatGPT（Plus / Pro / Team 等）**：先在 Settings 中开启 [Developer Mode](https://platform.openai.com/docs/guides/developer-mode)（部分工作区需管理员启用），再进入 Settings → Apps（或 Plugins）添加自定义 MCP 服务器：填写名称与 `https://mcp.example.com/mcp`，认证方式选 **OAuth**，确认风险提示后完成授权即可（内置回调地址：`https://chatgpt.com/connector_platform_oauth_redirect`）。写操作工具（如记录学习进度）可能触发手动确认提示。
 - **[Claude.ai](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp)**：Settings → Connectors → Add custom connector，输入名称和 MCP 地址，添加后选择 Connect。组织账号可能需要管理员先启用。
 - **[Gemini 网页版](https://support.google.com/gemini/answer/17209137)**：Settings → Connected Apps（部分界面在 Personal Intelligence 下）→ Custom apps → Add a custom app，粘贴地址，点击 Next。该功能受地区、年龄、语言、个人账号和历史记录设置限制，学校账号可能看不到入口。回调要求见 [Google OAuth 指南](https://developers.google.com/connected-apps/mcp/oauth)。
 - 登录页上核对自己的域名、客户端和完整回调地址，确认后输入 **MCP 访问口令**。不认识的应用不要授权。连接后可先问「列出已同步的课程」，再按需搜索和阅读课件。
@@ -138,7 +149,7 @@ zju-mcp-cli sync-loop
 | `ZJU_SYNC_INTERVAL_SECONDS` | `sync-loop` 等待秒数，默认 7200，最低 300 |
 | `ZJU_SYNC_CMD` / `ZJU_SYNC_CWD` | 默认空，使用内置同步。可用可信的本地命令替换同步流程（不经 shell，单课追加 `--course`；其他内置选项不转发） |
 | `ZJU_ALLOWED_HOSTS` | 默认允许公开地址的主机名、含端口地址和本地健康检查；逗号分隔的显式值会替换默认列表 |
-| `ZJU_ALLOWED_REDIRECT_PREFIXES` | OAuth 回调前缀列表。默认支持 Claude、Gemini 和本地回调；建议按实际客户端收窄到已核对的回调路径 |
+| `ZJU_ALLOWED_REDIRECT_PREFIXES` | OAuth 回调前缀列表。默认支持 ChatGPT、Claude、Gemini 和本地回调；建议按实际客户端收窄到已核对的回调路径 |
 
 ## MCP 工具
 

@@ -54,6 +54,8 @@ def create_server(settings: Settings) -> FastMCP:
             allowed_hosts=list(settings.allowed_hosts),
             allowed_origins=[
                 settings.public_url,
+                "https://chatgpt.com",
+                "https://platform.openai.com",
                 "https://claude.ai",
                 "https://claude.com",
                 "https://gemini.google.com",

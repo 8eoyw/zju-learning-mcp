@@ -10,6 +10,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 REDIRECTS = (
+    "https://chatgpt.com/connector_platform_oauth_redirect,"
     "https://claude.ai/api/mcp/auth_callback,https://claude.com/api/mcp/auth_callback,"
     "https://oauth-redirect.googleusercontent.com/r,https://oauth-redirect.googleusercontent.com/a,"
     "http://127.0.0.1,http://localhost,https://gemini.google.com,https://vertexaisearch.cloud.google.com"
