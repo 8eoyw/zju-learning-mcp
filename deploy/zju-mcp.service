@@ -1,0 +1,24 @@
+[Unit]
+Description=ZJU MCP server
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=zju-mcp
+Group=zju-mcp
+WorkingDirectory=/opt/zju-mcp
+Environment=HOME=/opt/zju-mcp/data ZJU_STATE_DIR=/opt/zju-mcp/zju-config
+EnvironmentFile=/opt/zju-mcp/.env
+ExecStart=/opt/zju-mcp/.venv/bin/zju-mcp
+Restart=on-failure
+RestartSec=10
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/zju-mcp/data /opt/zju-mcp/courses /opt/zju-mcp/zju-config
+
+[Install]
+WantedBy=multi-user.target

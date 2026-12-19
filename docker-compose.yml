@@ -1,0 +1,56 @@
+x-app: &app
+  image: zju-mcp:local
+  restart: unless-stopped
+  environment:
+    ZJU_MCP_PUBLIC_URL: ${ZJU_MCP_PUBLIC_URL:-https://${MCP_DOMAIN:?Set MCP_DOMAIN in .env}}
+    ZJU_MCP_LANG: ${ZJU_MCP_LANG:-zh-CN}
+    ZJU_SYNC_INTERVAL_SECONDS: ${ZJU_SYNC_INTERVAL_SECONDS:-7200}
+    ZJU_ALLOWED_HOSTS: ${ZJU_ALLOWED_HOSTS:-}
+    ZJU_ALLOWED_REDIRECT_PREFIXES:
+    ZJU_USER: ${ZJU_USER:-}
+    ZJU_PASS: ${ZJU_PASS:-}
+  volumes:
+    - ./data:/data
+    - ./courses:/courses
+    - ./zju-config:/home/app/.config/zju-learning
+
+services:
+  mcp:
+    <<: *app
+    build:
+      context: .
+      args:
+        ZJU_CLI_REF: ${ZJU_CLI_REF:-main}
+    expose:
+      - "8460"
+    healthcheck:
+      test: ["CMD", "curl", "--noproxy", "*", "-fsS", "http://127.0.0.1:8460/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+  sync:
+    <<: *app
+    pull_policy: never
+    command: ["python", "-m", "zju_mcp.cli", "sync-loop"]
+    depends_on:
+      mcp:
+        condition: service_healthy
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      MCP_DOMAIN: ${MCP_DOMAIN:?Set MCP_DOMAIN in .env}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - mcp
+
+volumes:
+  caddy_data:
+  caddy_config:

@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "zju-mcp"
+version = "0.1.0"
+description = "Single-user MCP server for ZJU coursework and learning records"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.11"
+dependencies = [
+    "mcp>=1.30,<2",
+    "uvicorn>=0.30",
+    "pillow>=11",
+    "pydantic>=2.11,<3",
+]
+
+[project.scripts]
+zju-mcp = "zju_mcp.__main__:main"
+zju-mcp-cli = "zju_mcp.cli:main"
+
+[project.optional-dependencies]
+zju = ["requests", "img2pdf", "keyring", "numpy"]
+test = ["pytest>=8.4", "httpx>=0.28"]
+
+[tool.setuptools]
+packages = ["zju_mcp"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

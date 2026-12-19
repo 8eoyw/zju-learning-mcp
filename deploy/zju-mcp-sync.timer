@@ -1,0 +1,10 @@
+[Unit]
+Description=Sync ZJU course materials every two hours
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=2h
+Unit=zju-mcp-sync.service
+
+[Install]
+WantedBy=timers.target

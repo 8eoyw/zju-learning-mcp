@@ -1,0 +1,8 @@
+**
+!Dockerfile
+!pyproject.toml
+!README.md
+!LICENSE
+!zju_mcp/
+zju_mcp/**
+!zju_mcp/*.py

@@ -1,0 +1,6 @@
+{$MCP_DOMAIN} {
+    header X-Robots-Tag "noindex"
+    reverse_proxy mcp:8460 {
+        flush_interval -1
+    }
+}
