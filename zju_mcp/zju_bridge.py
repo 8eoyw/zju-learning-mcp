@@ -7,6 +7,15 @@ from zoneinfo import ZoneInfo
 
 from .config import Settings, bounded, truncate
 from .db import Database
+from .ext_fetch import (
+    ZJU_HOSTS,
+    extract_external_links,
+    extract_inline_image_urls,
+    fetch_cached_image,
+    fetch_cached_page,
+    slice_by_problem_ids,
+)
+from .materials import safe_path
 from .sync import cli_command, invoke, run_sync
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
@@ -37,7 +46,7 @@ def _localized(match):
 
 
 def _clean(text):
-    text = re.sub(r"(?i)(https?://[^\s?]+)\?\S+", r"\1", text)
+    text = re.sub(r"(?i)(https?://[^\s?]+)\?[^\s\])\"'>]+", r"\1", text)
     text = re.sub(
         r"(?im)\b(authorization|cookie|password|passphrase|[\w-]*token|api[_-]?key|secret)\s*[:=].*",
         "[redacted]",
@@ -50,6 +59,7 @@ class ZjuBridge:
     def __init__(self, settings: Settings, db: Database):
         self.settings = settings
         self.db = db
+        self.ext_cache = safe_path(settings.data_dir, "mcp_cache/ext")
 
     def _run(self, *args, timeout):
         command = cli_command(self.settings)
@@ -123,7 +133,83 @@ class ZjuBridge:
         ):
             raise ValueError("Expected a numeric activity_id")
         bounded(max_chars, 1, 50000)
-        return truncate(_clean(self._run("show", activity_id, "--read", timeout=45)), max_chars)
+        raw = self._run("show", activity_id, "--read", timeout=45)
+        self.db.allow_ext_urls(extract_external_links(raw))
+        return truncate(_clean(raw), max_chars)
+
+    def get_assignment_detail_with_images(self, activity_id, max_chars=12000, include_images=True, max_images=6):
+        if (
+            not isinstance(activity_id, str)
+            or not activity_id.isascii()
+            or not activity_id.isdigit()
+            or len(activity_id) > 32
+        ):
+            raise ValueError("Expected a numeric activity_id")
+        bounded(max_chars, 1, 50000)
+        bounded(max_images, 0, 8)
+        if type(include_images) is not bool:
+            raise ValueError("include_images must be boolean")
+        raw = self._run("show", activity_id, "--read", timeout=45)
+        ext_links = extract_external_links(raw)
+        if ext_links:
+            self.db.allow_ext_urls(ext_links)
+        text = truncate(_clean(raw), max_chars)
+        images = []
+        notes = []
+        if include_images and max_images > 0:
+            for url in extract_inline_image_urls(raw)[:max_images]:
+                try:
+                    data, mime = fetch_cached_image(
+                        self.ext_cache, url, use_zju_cookies=True, allowed_hosts=ZJU_HOSTS
+                    )
+                    images.append((url.split("?", 1)[0], data, mime))
+                except ValueError as exc:
+                    notes.append(f"[圖片下載失敗：{url.split('?', 1)[0]} ({exc})]")
+        if notes:
+            text = truncate(text + "\n\n" + "\n".join(notes), max_chars)
+        return text, images
+
+    def fetch_assignment_link(
+        self,
+        url: str,
+        problem_ids: list[str] | None = None,
+        include_images: bool = True,
+        image_offset: int = 0,
+        max_images: int = 6,
+        max_chars: int = 12000,
+    ):
+        if not isinstance(url, str) or not url.startswith("https://"):
+            raise ValueError("Expected an HTTPS URL")
+        bounded(max_chars, 1, 50000)
+        bounded(image_offset, 0, 200)
+        bounded(max_images, 0, 8)
+        if type(include_images) is not bool:
+            raise ValueError("include_images must be boolean")
+        if problem_ids is not None and (not isinstance(problem_ids, list) or len(problem_ids) > 40):
+            raise ValueError("Expected at most 40 problem_ids")
+        if not self.db.is_ext_url_allowed(url):
+            raise ValueError("URL not in assignment link allowlist; call get_assignment_detail first")
+        title, full_text, all_images = fetch_cached_page(self.ext_cache, url)
+        if problem_ids:
+            body, target_images = slice_by_problem_ids(full_text, problem_ids)
+        else:
+            body, target_images = full_text, all_images
+        images = []
+        notes = []
+        if include_images and max_images > 0:
+            batch = target_images[image_offset : image_offset + max_images]
+            for img_url in batch:
+                try:
+                    data, mime = fetch_cached_image(self.ext_cache, img_url)
+                    images.append((img_url, data, mime))
+                except ValueError as exc:
+                    notes.append(f"[圖片下載失敗：{img_url} ({exc})]")
+            remaining = len(target_images) - (image_offset + len(batch))
+            if remaining > 0:
+                notes.append(f"[尚有 {remaining} 張圖片，可用 image_offset={image_offset + len(batch)} 繼續讀取]")
+        header = f"# {title}\n來源：{url}\n圖片數：{len(target_images)}\n\n" if title else f"來源：{url}\n圖片數：{len(target_images)}\n\n"
+        text = truncate(header + body + ("\n\n" + "\n".join(notes) if notes else ""), max_chars)
+        return text, images
 
     def refresh_zju(self, course=""):
         result = run_sync(self.settings, self.db, course=course)

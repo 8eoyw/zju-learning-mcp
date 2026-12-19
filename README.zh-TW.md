@@ -9,9 +9,9 @@
 ## 特色功能
 
 - **多平台官方網頁端直連**：內建 **ChatGPT**、**Claude.ai** 和 **Gemini 網頁版**的 OAuth 回呼白名單，支援動態用戶端註冊（DCR）與 PKCE（S256），不用自建聊天介面；接入步驟見 [連線用戶端](#connect)。
-- **AI 主動按需檢索**：不再需要提前把課件打包上傳。伺服器維護零 token 的 SQLite FTS5 全文索引，模型自己查待辦、搜講義和轉錄、按頁讀取所需內容。
-- **看懂公式與電路圖**：`render_material_pages` 可按頁把 PDF / Office 課件轉為圖片（每次 1–4 頁），適合電路圖、史密斯圓圖和密集公式。
-- **跨對話學習進度追蹤**：自動記錄講解（`delivered`）、互動（`engaged`）、驗證（`verified`）、跳過（`skipped`）與薄弱點，新開對話也能接著學。
+- **AI 主動按需檢索**：不再需要提前把課件打包上傳。伺服器維護零 token 的 SQLite FTS5 全文索引，`search_materials` 回傳 `indexed_total` / `indexed_pages`（`newly_indexed: 0` 表示索引已是最新）；`list_materials` 支援 `course=""` 與 `days` / `since` / `until` 跨課日期篩選（「本週」視角）。
+- **看懂公式、作業圖片與外部題庫**：`render_material_pages` 可按頁把 PDF / Office 課件轉為圖片（每次 1–4 頁）；`get_assignment_detail` 自動下載作業內嵌圖片並回傳（需 `courses.zju.edu.cn` session）；`fetch_assignment_link` 可安全抓取作業連到的外部題庫頁面與電路圖（僅限作業中出現的 HTTPS 連結，並對 GitHub Pages 還原 MathJax 原生 LaTeX）。
+- **跨對話學習進度追蹤與交接匯入**：自動記錄講解（`delivered`）、互動（`engaged`）、驗證（`verified`）、跳過（`skipped`）與薄弱點；支援 `import_learning_history` 工具與 `zju-mcp-cli import-handover` 冪等匯入 Markdown / JSON 交接文件。
 - **單台 VPS 獨立部署**：Docker Compose + Caddy 一鍵起 HTTPS，或裸機 systemd；無需額外後端或資料庫服務。
 - **安全邊界清晰**：單使用者 PBKDF2 通行密語驗證，權杖僅存 SHA-256 雜湊，不暴露 8460 到公網，也不提供自動提交作業的工具。
 
@@ -129,6 +129,7 @@ zju-mcp-cli sync --days 3
 zju-mcp-cli sync --course '<課程名或 ID>' --no-index
 zju-mcp-cli sync --no-ppt --no-transcript
 zju-mcp-cli index
+zju-mcp-cli import-handover handover.md --course '課程名'
 zju-mcp-cli stats
 zju-mcp-cli sync-loop
 ```
@@ -157,13 +158,15 @@ zju-mcp-cli sync-loop
 | --- | --- |
 | `list_courses` | 檢視課程、檔案數量和本機可用性 |
 | `list_deadlines` | 按 UTC+8 檢視逾期與即將截止的作業 |
-| `get_assignment_detail` | 按活動 ID 讀取作業要求、附件和提交狀態 |
-| `list_materials` | 按課程和型別列出檔案及已知缺失項 |
-| `search_materials` | 搜尋檔名和正文片段 |
-| `read_material` | 按頁讀取文字 |
+| `get_assignment_detail` | 按活動 ID 讀取作業要求、內嵌圖片、附件和提交狀態 |
+| `fetch_assignment_link` | 安全抓取作業中連到的外部題庫頁面與圖片（支援 `problem_ids` 切片） |
+| `list_materials` | 按課程、型別或日期（`days` / `since` / `until`）列出檔案及已知缺失項 |
+| `search_materials` | 搜尋檔名和正文片段（回傳 `indexed_total`、`indexed_pages` 與 `newly_indexed`） |
+| `read_material` | 按頁讀取文字（逐字稿自動偵測可能的語言錯配並附 `asr_warning`） |
 | `render_material_pages` | 每次將 1–4 頁轉為圖片 |
 | `get_learning_state` | 檢視學習進度和近期記錄 |
 | `log_learning_event` | 記錄講解、互動、驗證、跳過或薄弱點 |
+| `import_learning_history` | 從 Markdown 或 JSON 交接文件冪等匯入歷史學習進度 |
 | `refresh_zju` | 觸發同步，成功後更新待辦；可指定單課 |
 
 ## 安全與維護

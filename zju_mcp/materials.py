@@ -5,13 +5,19 @@ import os
 import re
 import subprocess
 import tempfile
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from threading import RLock
+from zoneinfo import ZoneInfo
 
 from PIL import Image
 
 from .config import Settings, bounded, check_id, checked, course_allowed, truncate
 from .db import Database
+
+SHANGHAI = ZoneInfo("Asia/Shanghai")
+DATE_RE = re.compile(r"(?<!\d)(20\d{2})[-_./]?([01]\d)[-_./]?([0-3]\d)(?!\d)")
+ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 ARCHIVES = {".zip", ".rar", ".7z", ".z01", ".tar", ".gz"}
 OFFICE = {".ppt", ".pptx", ".doc", ".docx"}
@@ -50,6 +56,46 @@ def classify(path: Path) -> str:
     if re.search("报告|報告|Project", path.name, re.IGNORECASE):
         return "report"
     return "lecture" if ext in SUPPORTED else "other"
+
+
+def extract_material_date(rel_path: str, mtime: float) -> tuple[str, str]:
+    """Extract YYYY-MM-DD from filename/path first, falling back to mtime in Asia/Shanghai."""
+    for candidate in (Path(rel_path).name, rel_path):
+        for match in DATE_RE.finditer(candidate):
+            try:
+                parsed = date(int(match[1]), int(match[2]), int(match[3]))
+                return parsed.isoformat(), "filename"
+            except ValueError:
+                continue
+    return datetime.fromtimestamp(mtime, SHANGHAI).date().isoformat(), "mtime"
+
+
+def detect_asr_warning(text: str) -> str | None:
+    """Flag obviously garbled transcripts (e.g. Chinese ASR applied to English lecture audio)."""
+    lines = [re.sub(r"^\[\d+:\d+(?::\d+)?\]\s*", "", ln).strip() for ln in text.splitlines()]
+    lines = [ln for ln in lines if ln]
+    if len(lines) < 12:
+        return None
+    sample = "\n".join(lines[:120])
+    # Mixed CJK + Latin in the same short line or lots of 1-2 char filler utterances.
+    tiny = sum(1 for ln in lines[:120] if len(ln) <= 3)
+    mixed = sum(1 for ln in lines[:120] if re.search(r"[A-Za-z]{2,}", ln) and re.search(r"[\u4e00-\u9fff]", ln))
+    n = min(len(lines), 120)
+    if tiny / n >= 0.65:
+        return "Transcript has mostly 1-3 character lines; possible ASR language mismatch or poor audio."
+    if mixed / n >= 0.25 and re.search(r"\b(the|and|we|is|this|that)\b", sample, re.I):
+        return "Transcript mixes English words with fragmented Chinese; likely Chinese ASR on English speech."
+    return None
+
+
+def _check_date(value: str) -> str:
+    value = checked(value, 10, True)
+    if not value:
+        return ""
+    if not ISO_DATE_RE.match(value):
+        raise ValueError("Expected date YYYY-MM-DD")
+    date.fromisoformat(value)
+    return value
 
 
 def _json(path):
@@ -226,25 +272,66 @@ class Materials:
             )
         return [dict(c, materials=counts.get(c["course"], 0)) for c in courses]
 
-    def list_materials(self, course, kind="all", include_archives=False, limit=50):
-        course = checked(course, 200)
+    def list_materials(
+        self,
+        course="",
+        kind="all",
+        include_archives=False,
+        limit=50,
+        since="",
+        until="",
+        days=0,
+    ):
+        course = checked(course, 200, True)
         bounded(limit, 1, 200)
+        bounded(days, 0, 365)
+        since = _check_date(since)
+        until = _check_date(until)
+        if days > 0:
+            cutoff = (datetime.now(SHANGHAI).date() - timedelta(days=days - 1)).isoformat()
+            since = max(since, cutoff) if since else cutoff
+        if since and until and since > until:
+            raise ValueError("since must be <= until")
         if kind not in KINDS or type(include_archives) is not bool:
             raise ValueError("Invalid material filter")
+        filtering_by_date = bool(since or until or days > 0)
         with self.lock:
             self._scan(course)
         with self.db.connect() as con:
             rows = con.execute(
-                """SELECT material_id,filename,kind,pages,size_bytes FROM materials
-                WHERE course=? AND (?='all' OR kind=?) AND (? OR kind!='archive')
-                ORDER BY filename,rel_path LIMIT ?""",
-                (course, kind, kind, include_archives or kind == "archive", limit + 1),
+                """SELECT material_id,course,rel_path,filename,kind,pages,size_bytes,mtime FROM materials
+                WHERE (?='' OR course=?) AND (?='all' OR kind=?) AND (? OR kind!='archive')
+                ORDER BY filename,rel_path""",
+                (course, course, kind, kind, include_archives or kind == "archive"),
             ).fetchall()
-        missing = missing_files(_json(self.settings.sync_status), course)
+        items = []
+        for r in rows:
+            item_date, date_source = extract_material_date(r["rel_path"], r["mtime"])
+            if since and item_date < since:
+                continue
+            if until and item_date > until:
+                continue
+            entry = {
+                "material_id": r["material_id"],
+                "filename": r["filename"],
+                "kind": r["kind"],
+                "pages": r["pages"],
+                "size_bytes": r["size_bytes"],
+                "date": item_date,
+                "date_source": date_source,
+            }
+            if not course:
+                entry["course"] = r["course"]
+            items.append(entry)
+        if filtering_by_date:
+            items.sort(key=lambda x: (x["date"], x.get("course", ""), x["filename"]), reverse=True)
+        missing = missing_files(_json(self.settings.sync_status), course) if course else []
         return {
-            "materials": [dict(r) for r in rows[:limit]],
+            "materials": items[:limit],
             "missing": missing[:limit],
-            "has_more": len(rows) > limit or len(missing) > limit,
+            "has_more": len(items) > limit or len(missing) > limit,
+            **({"since": since} if since else {}),
+            **({"until": until} if until else {}),
         }
 
     def _lookup(self, mid):
@@ -328,7 +415,7 @@ class Materials:
             raise ValueError("Page out of range")
         end = min(end_page, total)
         text = "\n\f\n".join(pages)
-        return {
+        result = {
             "material_id": material_id,
             "filename": row["filename"],
             "course": row["course"],
@@ -339,6 +426,11 @@ class Materials:
             "has_more": end < total or len(text) > max_chars,
             "text": truncate(text, max_chars),
         }
+        if row["kind"] == "transcript":
+            warning = detect_asr_warning(text)
+            if warning:
+                result["asr_warning"] = warning
+        return result
 
     def render_material_pages(self, material_id, pages, dpi=110):
         bounded(dpi, 36, 300)
@@ -431,8 +523,20 @@ class Materials:
                     )
                 indexed += 1
                 pending -= 1
+        with self.db.connect() as con:
+            total_indexed = con.execute(
+                "SELECT count(*) FROM materials WHERE (?='' OR course=?) AND indexed_mtime>0",
+                (course, course),
+            ).fetchone()[0]
+            total_pages = con.execute(
+                "SELECT count(*) FROM material_fts WHERE (?='' OR course=?)",
+                (course, course),
+            ).fetchone()[0]
         return {
             "indexed": indexed,
+            "newly_indexed": indexed,
+            "indexed_total": total_indexed,
+            "indexed_pages": total_pages,
             "unindexed_count": pending,
             "skipped_large": skipped[:20],
             "skipped_large_count": len(skipped),

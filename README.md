@@ -9,9 +9,9 @@
 ## 特色功能
 
 - **多平台官方网页端直连**：内置 **ChatGPT**、**Claude.ai** 和 **Gemini 网页版**的 OAuth 回调白名单，支持动态客户端注册（DCR）与 PKCE（S256），不用自建聊天界面；接入步骤见 [连接客户端](#connect)。
-- **AI 主动按需检索**：不再需要提前把课件打包上传。服务器维护零 token 的 SQLite FTS5 全文索引，模型自己查待办、搜讲义和转录、按页读取所需内容。
-- **看懂公式与电路图**：`render_material_pages` 可按页把 PDF / Office 课件转为图片（每次 1–4 页），适合电路图、史密斯圆图和密集公式。
-- **跨对话学习进度追踪**：自动记录讲解（`delivered`）、互动（`engaged`）、验证（`verified`）、跳过（`skipped`）与薄弱点，新开对话也能接着学。
+- **AI 主动按需检索**：不再需要提前把课件打包上传。服务器维护零 token 的 SQLite FTS5 全文索引，`search_materials` 返回 `indexed_total` / `indexed_pages`（`newly_indexed: 0` 表示索引已是最新）；`list_materials` 支持 `course=""` 与 `days` / `since` / `until` 跨课日期筛选（「本周」视角）。
+- **看懂公式、作业图片与外部题库**：`render_material_pages` 可按页把 PDF / Office 课件转为图片（每次 1–4 页）；`get_assignment_detail` 自动下载作业内嵌图片并返回（需 `courses.zju.edu.cn` session）；`fetch_assignment_link` 可安全抓取作业连到的外部题库页面与电路图（仅限作业中出现的 HTTPS 链接，并对 GitHub Pages 还原 MathJax 原生 LaTeX）。
+- **跨对话学习进度追踪与交接导入**：自动记录讲解（`delivered`）、互动（`engaged`）、验证（`verified`）、跳过（`skipped`）与薄弱点；支持 `import_learning_history` 工具与 `zju-mcp-cli import-handover` 幂等导入 Markdown / JSON 交接文件。
 - **单台 VPS 独立部署**：Docker Compose + Caddy 一键起 HTTPS，或裸机 systemd；无需额外后端或数据库服务。
 - **安全边界清晰**：单用户 PBKDF2 口令鉴权，令牌仅存 SHA-256 哈希，不暴露 8460 到公网，也不提供自动提交作业的工具。
 
@@ -129,6 +129,7 @@ zju-mcp-cli sync --days 3
 zju-mcp-cli sync --course '<课程名或 ID>' --no-index
 zju-mcp-cli sync --no-ppt --no-transcript
 zju-mcp-cli index
+zju-mcp-cli import-handover handover.md --course '课程名'
 zju-mcp-cli stats
 zju-mcp-cli sync-loop
 ```
@@ -157,13 +158,15 @@ zju-mcp-cli sync-loop
 | --- | --- |
 | `list_courses` | 查看课程、文件数量和本地可用性 |
 | `list_deadlines` | 按 UTC+8 查看逾期与即将截止的作业 |
-| `get_assignment_detail` | 按活动 ID 读取作业要求、附件和提交状态 |
-| `list_materials` | 按课程和类型列出文件及已知缺失项 |
-| `search_materials` | 搜索文件名和正文片段 |
-| `read_material` | 按页读取文字 |
+| `get_assignment_detail` | 按活动 ID 读取作业要求、内嵌图片、附件和提交状态 |
+| `fetch_assignment_link` | 安全抓取作业中连到的外部题库页面与图片（支持 `problem_ids` 切片） |
+| `list_materials` | 按课程、类型或日期（`days` / `since` / `until`）列出文件及已知缺失项 |
+| `search_materials` | 搜索文件名和正文片段（返回 `indexed_total`、`indexed_pages` 与 `newly_indexed`） |
+| `read_material` | 按页读取文字（逐字稿自动检测可能的语言错配并附 `asr_warning`） |
 | `render_material_pages` | 每次将 1–4 页转为图片 |
 | `get_learning_state` | 查看学习进度和近期记录 |
 | `log_learning_event` | 记录讲解、互动、验证、跳过或薄弱点 |
+| `import_learning_history` | 从 Markdown 或 JSON 交接文件幂等导入历史学习进度 |
 | `refresh_zju` | 触发同步，成功后刷新待办；可指定单课 |
 
 ## 安全与维护

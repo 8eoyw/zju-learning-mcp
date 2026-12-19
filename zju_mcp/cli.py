@@ -3,8 +3,11 @@ import json
 import sys
 from getpass import getpass
 
+from pathlib import Path
+
 from .config import Settings, hash_passphrase
 from .db import Database
+from .handover import parse_handover
 from .materials import Materials
 from .sync import DEFAULT_CONFIG, atomic_write, run_sync, sync_loop
 
@@ -29,6 +32,10 @@ def main(argv=None):
     password.add_argument("--write", action="store_true", help="Replace the private hash file")
     commands.add_parser("index", help="Update the local search index")
     commands.add_parser("stats", help="Show database counts")
+    imp = commands.add_parser("import-handover", help="Import historical learning events from Markdown or JSON")
+    imp.add_argument("file", help="Path to handover file (or - for stdin)")
+    imp.add_argument("--course", default="", help="Default course name when headings are omitted")
+    imp.add_argument("--format", default="auto", choices=("auto", "json", "md"))
     sync = commands.add_parser("sync", help="Sync once")
     sync.add_argument("--course", default="", help="Exact name or ID (courseware only)")
     sync.add_argument("--days", type=int, choices=range(1, 366), metavar="1..365")
@@ -72,6 +79,10 @@ def main(argv=None):
         )
     elif args.command == "index":
         result = Materials(settings, db).index_all()
+    elif args.command == "import-handover":
+        raw = sys.stdin.read() if args.file == "-" else Path(args.file).read_text(encoding="utf-8")
+        events = parse_handover(raw, default_course=args.course, fmt=args.format)
+        result = db.import_learning_events(events)
     else:
         with db.connect() as con:
             result = {

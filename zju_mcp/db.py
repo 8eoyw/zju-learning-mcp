@@ -86,6 +86,76 @@ class Database:
             )
             return {"id": cur.lastrowid, "deduplicated": False}
 
+    def import_learning_events(self, events: list[dict]):
+        if not isinstance(events, list) or len(events) > 200:
+            raise ValueError("Expected at most 200 events")
+        imported = skipped = 0
+        now = time.time()
+        with self.connect(write=True) as con:
+            for item in events:
+                course = checked(str(item.get("course") or ""), 200)
+                topic = checked(str(item.get("topic") or ""), 300)
+                status = str(item.get("status") or "")
+                if status not in STATUSES:
+                    raise ValueError("Invalid status")
+                evidence = checked(str(item.get("evidence") or ""), 1000, True)
+                weakness = checked(str(item.get("weakness") or ""), 1000, True)
+                raw_ids = item.get("material_ids")
+                if raw_ids is not None and (not isinstance(raw_ids, list) or len(raw_ids) > 30):
+                    raise ValueError("Expected at most 30 material IDs")
+                ids = [check_id(x) for x in raw_ids or []]
+                exists = con.execute(
+                    "SELECT id FROM learning_events WHERE course=? AND topic=? AND status=? AND evidence=?",
+                    (course, topic, status, evidence),
+                ).fetchone()
+                if exists:
+                    skipped += 1
+                    continue
+                con.execute(
+                    """INSERT INTO learning_events
+                    (ts,course,topic,status,evidence,weakness,material_ids_json) VALUES(?,?,?,?,?,?,?)""",
+                    (now, course, topic, status, evidence, weakness, json.dumps(ids)),
+                )
+                imported += 1
+        return {"imported": imported, "skipped_duplicates": skipped}
+
+    def allow_ext_urls(self, urls: list[str]):
+        if not urls:
+            return
+        now = time.time()
+        cutoff = now - 30 * 86400
+        with self.connect(write=True) as con:
+            row = con.execute("SELECT value_json FROM kv_cache WHERE key='allowed_ext_urls'").fetchone()
+            try:
+                mapping = json.loads(row[0]) if row else {}
+                if not isinstance(mapping, dict):
+                    mapping = {}
+            except ValueError:
+                mapping = {}
+            mapping = {u: ts for u, ts in mapping.items() if isinstance(ts, (int, float)) and ts > cutoff}
+            for u in urls:
+                if isinstance(u, str) and u.startswith("https://") and len(u) <= 2000:
+                    mapping[u] = now
+            # Cap stored allowlist to avoid unbounded growth.
+            if len(mapping) > 500:
+                mapping = dict(sorted(mapping.items(), key=lambda kv: kv[1], reverse=True)[:500])
+            con.execute(
+                "INSERT OR REPLACE INTO kv_cache VALUES('allowed_ext_urls',?,?)",
+                (json.dumps(mapping), now),
+            )
+
+    def is_ext_url_allowed(self, url: str) -> bool:
+        with self.connect() as con:
+            row = con.execute("SELECT value_json FROM kv_cache WHERE key='allowed_ext_urls'").fetchone()
+        if not row:
+            return False
+        try:
+            mapping = json.loads(row[0])
+        except ValueError:
+            return False
+        ts = mapping.get(url) if isinstance(mapping, dict) else None
+        return isinstance(ts, (int, float)) and ts > time.time() - 30 * 86400
+
     def get_learning_state(self, course="", limit=30):
         course = checked(course, 200, True)
         bounded(limit, 1, 100)

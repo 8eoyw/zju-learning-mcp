@@ -472,12 +472,14 @@ def test_tool_registry_and_images(settings):
         "list_courses",
         "list_deadlines",
         "get_assignment_detail",
+        "fetch_assignment_link",
         "list_materials",
         "search_materials",
         "read_material",
         "render_material_pages",
         "get_learning_state",
         "log_learning_event",
+        "import_learning_history",
         "refresh_zju",
     }
     if not all(shutil.which(x) for x in ("pdftoppm", "pdfinfo")):
@@ -779,3 +781,119 @@ def test_sync_loop_sleeps_and_stops(settings, sig):
         finally:
             if proc.poll() is None:
                 proc.kill()
+
+
+def test_list_materials_date_filter_and_index_totals(materials, settings):
+    tdir = settings.courses_dir / "Circuits/轉錄"
+    tdir.mkdir(parents=True)
+    (tdir / "2026-12-01第1-2节.txt").write_text("older lecture impedance")
+    (tdir / "2026-12-18第1-2节.txt").write_text("latest lecture bode plot")
+    res = materials.list_materials(course="", since="2026-12-10", until="2026-12-20")
+    assert [m["filename"] for m in res["materials"]] == ["2026-12-18第1-2节.txt"]
+    assert res["materials"][0]["date"] == "2026-12-18"
+    assert res["materials"][0]["date_source"] == "filename"
+    assert res["materials"][0]["course"] == "Circuits"
+    first = materials.search_materials("bode")
+    assert first["indexed_total"] == 2 and first["indexed_pages"] >= 2 and first["newly_indexed"] == 2
+    second = materials.search_materials("bode")
+    assert second["newly_indexed"] == 0 and second["indexed_total"] == 2 and second["indexed_pages"] >= 2
+
+
+def test_asr_warning_detection():
+    from zju_mcp.materials import detect_asr_warning
+
+    garbled = "\n".join(
+        f"[00:0{i}:00] the we discussed 匪人给你的 this thing and" for i in range(15)
+    )
+    assert detect_asr_warning(garbled)
+    normal = "\n".join(f"[00:0{i}:00] 今天我们讲解共射放大电路的频率响应和截止频率" for i in range(15))
+    assert detect_asr_warning(normal) is None
+
+
+def test_ext_fetch_html_and_problem_slice(settings, db, monkeypatch):
+    from zju_mcp import ext_fetch
+
+    sample_html = """
+    <html><head><title>Freq Bank</title></head><body>
+    <nav>Skip menu</nav>
+    <main>
+      <p><strong><code>CH10-KP1-01</code></strong>: First problem <img src="/bank/a.png"></p>
+      <p><strong><code>CH10-KP1-06</code></strong>: Gain <mjx-container><svg><path d="M0 0"/></svg></mjx-container></p>
+      <blockquote>10 10</blockquote>
+      <p><strong><code>CH10-KP3-01</code></strong>: Circuit <img src="./b.png"></p>
+    </main>
+    </body></html>
+    """
+    title, text, images = ext_fetch.html_to_markdown(sample_html, "https://example.github.io/bank/freq.html")
+    assert title == "Freq Bank" and "Skip menu" not in text and "<svg" not in text
+    assert images == ["https://example.github.io/bank/a.png", "https://example.github.io/bank/b.png"]
+    sliced, simgs = ext_fetch.slice_by_problem_ids(text, ["CH10-KP1-06", "CH10-KP3-01"])
+    assert "CH10-KP1-01" not in sliced and "CH10-KP1-06" in sliced and "CH10-KP3-01" in sliced
+    assert simgs == ["https://example.github.io/bank/b.png"]
+    with pytest.raises(ValueError):
+        ext_fetch.validate_public_url("https://127.0.0.1/secret")
+    with pytest.raises(ValueError):
+        ext_fetch.validate_public_url("http://example.com/")
+    bridge = ZjuBridge(settings, db)
+    with pytest.raises(ValueError):
+        bridge.fetch_assignment_link("https://example.github.io/bank/freq.html")
+    db.allow_ext_urls(["https://example.github.io/bank/freq.html"])
+    buf = io.BytesIO()
+    Image.new("RGBA", (20, 20), (0, 0, 0, 0)).save(buf, "PNG")
+    jpeg, mime = ext_fetch.to_jpeg(buf.getvalue())
+    assert mime == "image/jpeg"
+    with Image.open(io.BytesIO(jpeg)) as out:
+        assert out.getpixel((10, 10))[0] > 240  # Transparent background flattened to white.
+    monkeypatch.setattr("zju_mcp.zju_bridge.fetch_cached_page", lambda *_: (title, text, images))
+    monkeypatch.setattr("zju_mcp.zju_bridge.fetch_cached_image", lambda *a, **kw: (jpeg, "image/jpeg"))
+    res_text, res_imgs = bridge.fetch_assignment_link(
+        "https://example.github.io/bank/freq.html", problem_ids=["CH10-KP3-01"]
+    )
+    assert "CH10-KP3-01" in res_text and len(res_imgs) == 1
+
+
+def test_handover_import_idempotent(db, settings):
+    from zju_mcp.cli import main
+    from zju_mcp.handover import parse_handover
+
+    md = """
+    # 交接
+    ## 射频电路与系统
+    - 已學：第 1 課射頻定義
+    - 易錯：開路線沿線旋轉與電抗正負；SWR 公式
+    - 已驗證：Smith Chart 基礎換算
+    """
+    events = parse_handover(md)
+    assert len(events) == 4
+    first = db.import_learning_events(events)
+    second = db.import_learning_events(events)
+    assert first == {"imported": 4, "skipped_duplicates": 0}
+    assert second == {"imported": 0, "skipped_duplicates": 4}
+    state = db.get_learning_state("射频电路与系统")
+    assert state["counts"]["weakness"] == 2 and state["counts"]["verified"] == 1
+    hf = settings.data_dir / "handover.json"
+    hf.write_text(json.dumps([{"course": "Circuits", "topic": "Bode", "status": "delivered"}]))
+    main(["import-handover", str(hf)])
+    assert db.get_learning_state("Circuits")["counts"]["delivered"] == 1
+
+
+def test_assignment_detail_with_images_preserves_query_and_registers_links(settings, db, monkeypatch):
+    raw = (
+        "[作業] HW5\n"
+        "[圖 https://courses.zju.edu.cn/api/uploads/4313822/in-rich-content?created_at=2021-10-24T13:18:19Z]\n"
+        "https://bc0403.github.io/EC2024/freq.html\n"
+    )
+    bridge = ZjuBridge(settings, db)
+    seen = []
+    monkeypatch.setattr(bridge, "_run", lambda *a, **kw: raw)
+
+    def fake_img(cache, url, use_zju_cookies=False, allowed_hosts=None):
+        seen.append((url, use_zju_cookies, allowed_hosts))
+        return b"jpg", "image/jpeg"
+
+    monkeypatch.setattr("zju_mcp.zju_bridge.fetch_cached_image", fake_img)
+    text, imgs = bridge.get_assignment_detail_with_images("1159402")
+    assert "created_at=" not in text and len(imgs) == 1
+    assert seen[0][0].endswith("?created_at=2021-10-24T13:18:19Z")
+    assert seen[0][1] is True and "courses.zju.edu.cn" in seen[0][2]
+    assert db.is_ext_url_allowed("https://bc0403.github.io/EC2024/freq.html")
