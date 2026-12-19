@@ -12,6 +12,9 @@
 - **AI 主動按需檢索**：不再需要提前把課件打包上傳。伺服器維護零 token 的 SQLite FTS5 全文索引，`search_materials` 回傳 `indexed_total` / `indexed_pages`（`newly_indexed: 0` 表示索引已是最新）；`list_materials` 支援 `course=""` 與 `days` / `since` / `until` 跨課日期篩選（「本週」視角）。
 - **看懂公式、作業圖片與外部題庫**：`render_material_pages` 可按頁把 PDF / Office 課件轉為圖片（每次 1–4 頁）；`get_assignment_detail` 自動下載作業內嵌圖片並回傳（需 `courses.zju.edu.cn` session）；`fetch_assignment_link` 可安全抓取作業連到的外部題庫頁面與電路圖（僅限作業中出現的 HTTPS 連結，並對 GitHub Pages 還原 MathJax 原生 LaTeX）。
 - **跨對話學習進度追蹤與交接匯入**：自動記錄講解（`delivered`）、互動（`engaged`）、驗證（`verified`）、跳過（`skipped`）與薄弱點；支援 `import_learning_history` 工具與 `zju-mcp-cli import-handover` 冪等匯入 Markdown / JSON 交接文件。
+- **蘇格拉底式解題流程（預設）**：先讀 `get_learner_profile`，依 `tutoring_style` 教學。解題 session 分三段：`guided`（學生先說下一步要求什麼、自己寫出每一行算式，存進 answer_sheet）→ `cold_rewrite`（白紙重寫，`grade_written_solution` 逐行比對隱藏詳解，只指出錯行與漏掉的步驟，不給正確算式）→ `transfer`（`suggest_transfer_problem` 依方法標籤挑同方法的新題，提示階梯 L1–L4 全程記錄）。
+- **精熟度以「能獨立寫出來」為準**：學習狀態新增 `guided_done`、`cold_rewrite_pass`、`transfer_pass`；只有換題通過且最高提示 ≤ L1 才把方法標成 verified。`get_learning_state` 依方法彙總（例如「米勒：講過，白紙重寫通過，換題未做」），並列出下次開場要先做冷啟動題的方法。
+- **隱藏詳解與前提知識圖**：`fetch_assignment_link` 在蘇格拉底模式預設只回題目與題圖，詳解存進資料庫只供批改；`get_prerequisites` 回傳前提鏈與每個節點的學習狀態。方法標籤、前提圖、同義詞與逐字稿校正表都是可擴充的 YAML（`zju_mcp/knowledge/`，可用 `<ZJU_DATA_DIR>/knowledge/` 覆蓋）。
 - **單台 VPS 獨立部署**：Docker Compose + Caddy 一鍵起 HTTPS，或裸機 systemd；無需額外後端或資料庫服務。
 - **安全邊界清晰**：單使用者 PBKDF2 通行密語驗證，權杖僅存 SHA-256 雜湊，不暴露 8460 到公網，也不提供自動提交作業的工具。
 
@@ -159,15 +162,24 @@ zju-mcp-cli sync-loop
 | `list_courses` | 檢視課程、檔案數量和本機可用性 |
 | `list_deadlines` | 按 UTC+8 檢視逾期與即將截止的作業 |
 | `get_assignment_detail` | 按活動 ID 讀取作業要求、內嵌圖片、附件和提交狀態 |
-| `fetch_assignment_link` | 安全抓取作業中連到的外部題庫頁面與圖片（支援 `problem_ids` 切片） |
-| `list_materials` | 按課程、型別或日期（`days` / `since` / `until`）列出檔案及已知缺失項 |
-| `search_materials` | 搜尋檔名和正文片段（回傳 `indexed_total`、`indexed_pages` 與 `newly_indexed`） |
-| `read_material` | 按頁讀取文字（逐字稿自動偵測可能的語言錯配並附 `asr_warning`） |
+| `fetch_assignment_link` | 安全抓取作業中連到的外部題庫頁面與圖片（支援 `problem_ids` 切片；`hide_solutions` 在蘇格拉底模式預設開，詳解只存進資料庫） |
+| `list_materials` | 按課程、型別或日期（`days` / `since` / `until`）列出檔案及已知缺失項；日期優先用平台上傳時間（`date_source: platform`） |
+| `search_materials` | 搜尋檔名和正文：同義詞／異體字展開（米勒＝密勒＝Miller）、中文 bigram 部分比對、英文不分大小寫，依命中排序；`index_note` 說明各索引欄位 |
+| `read_material` | 按頁讀取文字；逐字稿套用課程校正表（不確定處標「原詞〔建議?〕」）並偵測語言錯配；智雲 PPT 附 `page_times` |
 | `render_material_pages` | 每次將 1–4 頁轉為圖片 |
-| `get_learning_state` | 檢視學習進度和近期記錄 |
-| `log_learning_event` | 記錄講解、互動、驗證、跳過或薄弱點 |
-| `import_learning_history` | 從 Markdown 或 JSON 交接文件冪等匯入歷史學習進度 |
+| `get_learning_state` | 學習進度、近期記錄、學生偏好、各方法精熟度、待做冷啟動題的方法、進行中的 session |
+| `log_learning_event` | 記錄講解、互動、驗證、跳過或薄弱點（`weakness` 寫錯在哪、`weakness_cause` 寫原因） |
+| `import_learning_history` | 從 Markdown 或 JSON 交接文件冪等匯入（自動拆 point/cause、「答對」改 verified、合併相近弱點） |
 | `refresh_zju` | 觸發同步，成功後更新待辦；可指定單課 |
+| `get_learner_profile` / `set_learner_preference` | 學生偏好：`tutoring_style`（socratic／complete）、`diagram_format`、`banned_emoji`、`language`、`notes` |
+| `start_problem_session` | 開始（或接續）解題 session：題目 givens、解題套路 method_steps、方法標籤；題庫內的題目自動帶入 |
+| `get_active_session` | 每輪取得題目、givens、套路、進度列、phase 規則與學生的 answer_sheet |
+| `record_step` | 記錄學生說的下一步（`student_plan`）、寫的算式（`student_line`）、對錯與提示級數 |
+| `set_phase` | 切換 `guided` / `cold_rewrite` / `transfer` |
+| `grade_written_solution` | 白紙重寫逐行比對隱藏詳解，只回每行對錯與漏掉的步驟名稱 |
+| `suggest_transfer_problem` | 依方法標籤挑還沒獨立做過的題目，必做題優先 |
+| `finish_session` | 結束 session；換題通過記 `transfer_pass`，最高提示 ≤ L1 再記 verified |
+| `get_prerequisites` | 前提知識鏈與每個節點的狀態（只在卡在前提時用） |
 
 ## 安全與維護
 

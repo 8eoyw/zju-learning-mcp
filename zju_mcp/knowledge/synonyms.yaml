@@ -1,0 +1,22 @@
+# 搜尋同義詞／異體字群組。每群任一詞出現在查詢中，就會同時搜尋同群的其他寫法（不分大小寫）。
+# 可在 <ZJU_DATA_DIR>/knowledge/synonyms.yaml 追加群組。
+version: 1
+groups:
+  - [米勒, 密勒, Miller, 弥勒, 彌勒]
+  - [史密斯圆图, 史密斯圓圖, Smith chart, Smith圆图, Smith圓圖, Smith图, 史密斯图]
+  - [跨导, 跨導, g_m, transconductance]
+  - [极点, 極點, pole]
+  - [零点, 零點, zero]
+  - [上限截止频率, 上限截止頻率, 上限频率, 上限頻率, 高频截止频率, f_H]
+  - [下限截止频率, 下限截止頻率, 下限频率, 下限頻率, 低频截止频率, f_L]
+  - [开路时间常数, 開路時間常數, open-circuit time constant, OCTC]
+  - [短路时间常数, 短路時間常數, short-circuit time constant, SCTC]
+  - [波特图, 波特圖, Bode]
+  - [电容, 電容, capacitance, capacitor]
+  - [频率响应, 頻率響應, frequency response]
+  - [传输线, 傳輸線, transmission line]
+  - [驻波比, 駐波比, SWR, VSWR]
+  - [反射系数, 反射係數, reflection coefficient]
+  - [阻抗匹配, impedance matching]
+  - [共射, 共發射極, 共发射极, common emitter, CE]
+  - [热电压, 熱電壓, thermal voltage, V_T]

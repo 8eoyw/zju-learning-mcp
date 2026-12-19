@@ -58,7 +58,10 @@ def parse_handover(content: str, *, default_course: str = "", fmt: str = "auto")
                     "topic": topic[:300],
                     "status": status,
                     "evidence": str(item.get("evidence") or "")[:1000],
-                    "weakness": str(item.get("weakness") or "")[:1000],
+                    "weakness": item["weakness"]
+                    if isinstance(item.get("weakness"), dict)
+                    else str(item.get("weakness") or "")[:1000],
+                    "weakness_cause": str(item.get("weakness_cause") or "")[:1000],
                     "material_ids": item.get("material_ids") if isinstance(item.get("material_ids"), list) else None,
                 }
             )

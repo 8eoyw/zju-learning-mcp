@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "zju-mcp"
-version = "0.1.0"
+version = "0.2.0"
 description = "Single-user MCP server for ZJU coursework and learning records"
 readme = "README.md"
 license = "MIT"
@@ -14,6 +14,8 @@ dependencies = [
     "uvicorn>=0.30",
     "pillow>=11",
     "pydantic>=2.11,<3",
+    "pyyaml>=6",
+    "pypinyin>=0.50",
 ]
 
 [project.scripts]
@@ -26,6 +28,9 @@ test = ["pytest>=8.4", "httpx>=0.28"]
 
 [tool.setuptools]
 packages = ["zju_mcp"]
+
+[tool.setuptools.package-data]
+zju_mcp = ["knowledge/*.yaml", "knowledge/glossary/*.yaml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

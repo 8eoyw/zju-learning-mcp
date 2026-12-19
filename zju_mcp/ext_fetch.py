@@ -328,6 +328,55 @@ def slice_by_problem_ids(text: str, problem_ids: list[str]) -> tuple[str, list[s
     return out, images
 
 
+PROBLEM_MARKER_RE = re.compile(r"(?m)^[^\n]{0,12}\b([A-Z]{2,6}\d+-[A-Z0-9]+-\d+)\b")
+IMG_RE = re.compile(r"\[IMG:(https://[^\]]+)\]")
+
+
+def split_solutions(text: str) -> tuple[str, list[dict]]:
+    """Remove worked solutions from a problem bank page.
+
+    Each problem runs from its ID marker to the next one. Its solution starts at the first Markdown
+    blockquote line ('>') and runs to the end of the problem, including images and lazy continuation
+    lines; only headings after it are kept. Fails closed: everything after the first '>' is hidden.
+    Returns (statement-only page, [{problem_id, statement, solution, solution_images, solution_detected}]).
+    """
+    matches = list(PROBLEM_MARKER_RE.finditer(text))
+    if not matches:
+        return text, []
+    out = [text[: matches[0].start()]]
+    sections = []
+    for idx, m in enumerate(matches):
+        end = matches[idx + 1].start() if idx + 1 < len(matches) else len(text)
+        chunk = text[m.start() : end]
+        lines = chunk.splitlines(keepends=True)
+        first = next((i for i, ln in enumerate(lines) if ln.lstrip().startswith(">")), None)
+        if first is None:
+            statement, solution, tail = chunk, "", ""
+        else:
+            statement = "".join(lines[:first])
+            rest = lines[first:]
+            keep_from = len(rest)
+            for i in range(len(rest) - 1, -1, -1):  # trailing headings belong to the page structure
+                if rest[i].lstrip().startswith("#") or not rest[i].strip():
+                    if rest[i].lstrip().startswith("#"):
+                        keep_from = i
+                    continue
+                break
+            solution, tail = "".join(rest[:keep_from]), "".join(rest[keep_from:])
+        sections.append(
+            {
+                "problem_id": m.group(1).upper(),
+                "statement": statement.strip(),
+                "solution": solution.strip(),
+                "solution_images": list(dict.fromkeys(IMG_RE.findall(solution))),
+                "solution_detected": first is not None,
+            }
+        )
+        marker = "\n> [詳解已隱藏]\n" if first is not None else ""
+        out.append(statement.rstrip() + "\n" + marker + ("\n" + tail if tail else "\n"))
+    return re.sub(r"\n{3,}", "\n\n", "".join(out)).strip(), sections
+
+
 def _try_github_pages_markdown(url: str) -> tuple[str, list[str]] | None:
     """For *.github.io/<repo>/<page>.html sites with stripped MathJax SVGs, fetch raw Markdown source."""
     parts = urlsplit(url)

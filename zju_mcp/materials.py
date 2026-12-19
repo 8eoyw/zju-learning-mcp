@@ -14,6 +14,8 @@ from PIL import Image
 
 from .config import Settings, bounded, check_id, checked, course_allowed, truncate
 from .db import Database
+from .glossary import apply_glossary
+from .knowledge import CJK_RUN, Knowledge
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 DATE_RE = re.compile(r"(?<!\d)(20\d{2})[-_./]?([01]\d)[-_./]?([0-3]\d)(?!\d)")
@@ -58,8 +60,16 @@ def classify(path: Path) -> str:
     return "lecture" if ext in SUPPORTED else "other"
 
 
-def extract_material_date(rel_path: str, mtime: float) -> tuple[str, str]:
-    """Extract YYYY-MM-DD from filename/path first, falling back to mtime in Asia/Shanghai."""
+def extract_material_date(rel_path: str, mtime: float, published: str = "") -> tuple[str, str]:
+    """Platform upload/publish time first, then YYYY-MM-DD in the filename/path, then mtime (Asia/Shanghai)."""
+    if published:
+        try:
+            dt = datetime.fromisoformat(published.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=SHANGHAI)
+            return dt.astimezone(SHANGHAI).date().isoformat(), "platform"
+        except ValueError:
+            pass
     for candidate in (Path(rel_path).name, rel_path):
         for match in DATE_RE.finditer(candidate):
             try:
@@ -175,10 +185,35 @@ def virtual_pages(path):
             yield chunk
 
 
+def published_times(root: Path) -> dict[str, str]:
+    """rel_path -> platform publish/upload time, from the zju CLI's .zju_manifest.json ('published')."""
+    data = _json(root / ".zju_manifest.json")
+    out = {}
+    for rec in data.values():
+        if isinstance(rec, dict) and isinstance(rec.get("path"), str) and isinstance(rec.get("published"), str):
+            out[Path(rec["path"]).as_posix()] = rec["published"]
+    return out
+
+
+def ngram_units(query: str) -> list[str]:
+    """CJK bigrams plus ASCII words of the query, used for partial (OR) matching."""
+    units = []
+    for run in CJK_RUN.findall(query):
+        units += [run] if len(run) == 1 else [run[i : i + 2] for i in range(len(run) - 1)]
+    units += [w for w in re.findall(r"[A-Za-z0-9_]{2,}", query)]
+    return list(dict.fromkeys(u.lower() for u in units))
+
+
+def _like(term: str) -> str:
+    escaped = term.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+    return "%" + re.sub(r"\s+", "%", escaped.strip()) + "%"
+
+
 class Materials:
-    def __init__(self, settings: Settings, db: Database):
+    def __init__(self, settings: Settings, db: Database, knowledge: Knowledge | None = None):
         self.settings = settings
         self.db = db
+        self.knowledge = knowledge or Knowledge(settings.data_dir)
         self.root = settings.courses_dir.resolve()
         self.cache = safe_path(settings.data_dir, "mcp_cache/pdf")
         self.lock = RLock()
@@ -305,8 +340,11 @@ class Materials:
                 (course, course, kind, kind, include_archives or kind == "archive"),
             ).fetchall()
         items = []
+        published = published_times(self.root)
         for r in rows:
-            item_date, date_source = extract_material_date(r["rel_path"], r["mtime"])
+            item_date, date_source = extract_material_date(
+                r["rel_path"], r["mtime"], published.get(r["rel_path"], "")
+            )
             if since and item_date < since:
                 continue
             if until and item_date > until:
@@ -395,7 +433,17 @@ class Materials:
         with self.db.connect(write=True) as con:
             con.execute("UPDATE materials SET pages=? WHERE material_id=? AND mtime=?", (count, mid, mtime))
 
-    def read_material(self, material_id, start_page=1, end_page=8, max_chars=12000):
+    def page_times(self, path: Path, start: int, end: int) -> dict:
+        """Slide timestamps from the '<pdf>.pages.json' sidecar written by `zju.py ppt --dedup`."""
+        side = _json(path.with_name(path.name + ".pages.json"))
+        pages = side.get("pages") if isinstance(side.get("pages"), list) else []
+        out = {}
+        for entry in pages:
+            if isinstance(entry, dict) and isinstance(entry.get("page"), int) and start <= entry["page"] <= end:
+                out[str(entry["page"])] = entry.get("times") or entry.get("time")
+        return out
+
+    def read_material(self, material_id, start_page=1, end_page=8, max_chars=12000, apply_glossary_fix=True):
         bounded(start_page, 1, 100000)
         bounded(end_page, start_page, min(start_page + 49, 100000))
         bounded(max_chars, 1, 50000)
@@ -430,6 +478,15 @@ class Materials:
             warning = detect_asr_warning(text)
             if warning:
                 result["asr_warning"] = warning
+            if apply_glossary_fix:
+                fixed, changes = apply_glossary(text, row["course"], self.knowledge, self.db)
+                if changes["replaced"] or changes["marked"]:
+                    result["text"] = truncate(fixed, max_chars)
+                    result["glossary"] = changes
+        if row["kind"] == "ppt":
+            times = self.page_times(path, start_page, end)
+            if times:
+                result["page_times"] = times
         return result
 
     def render_material_pages(self, material_id, pages, dpi=110):
@@ -551,40 +608,79 @@ class Materials:
         course = checked(course, 200, True)
         bounded(limit, 1, 50)
         report = self.ensure_indexed(course)
-        pattern = "%" + query.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
+        variants = self.knowledge.expand(query)[0]
+        units = [u for u in ngram_units(query) if all(u != v.lower() for v in variants)]
+        terms = variants + units
         results = []
         with self.db.connect() as con:
             base = """SELECT m.material_id,m.course,m.filename,m.kind,f.page,f.content
                 FROM material_fts f JOIN materials m ON m.material_id=f.material_id
-                WHERE (?='' OR m.course=?) AND """
-            rows = []
-            if self.db.fts:
-                phrase = 'content : "' + query.replace('"', '""') + '"'
-                rows = con.execute(
-                    base + "material_fts MATCH ? ORDER BY rank LIMIT ?", (course, course, phrase, limit)
-                ).fetchall()
-            # unicode61 does not segment continuous Chinese, so also try literal substrings.
-            if not rows or (len(rows) < limit and not query.isascii()):
-                rows += con.execute(
-                    base + "f.content LIKE ? ESCAPE '!' LIMIT ?", (course, course, pattern, limit)
-                ).fetchall()
-            seen = set()
+                WHERE (?='' OR m.course=?) AND ("""
+
+            def fetch(group, cap):
+                if not group:
+                    return []
+                where = " OR ".join("f.content LIKE ? ESCAPE '!'" for _ in group)
+                return con.execute(base + where + ") LIMIT ?", (course, course, *map(_like, group), cap)).fetchall()
+
+            rows = fetch(variants, 1000)
+            if len(rows) < limit and units:
+                rows += fetch(units, 3000)
+            scored = []
+            phrase_res = [re.compile(r"\s*".join(map(re.escape, v.split())), re.I) for v in variants]
             for row in rows:
-                key = row["material_id"], row["page"]
-                if key in seen or len(results) == limit:
+                text = row["content"]
+                lowered = text.lower()
+                phrase_hits = [v for v, rx in zip(variants, phrase_res) if rx.search(text)]
+                unit_hits = [u for u in units if u in lowered]
+                # Each query concept counts once: the whole phrase (any spelling) or its pieces.
+                coverage = len(unit_hits) / len(units) if units else 0.0
+                score = (10.0 if phrase_hits else 0.0) + 5.0 * coverage
+                if not phrase_hits and units and coverage < 0.5:
+                    continue
+                first = next((rx.search(text) for rx in phrase_res if rx.search(text)), None)
+                pos = first.start() if first else min((lowered.find(u) for u in unit_hits), default=0)
+                hit = {k: row[k] for k in ("material_id", "course", "filename", "kind", "page")}
+                hit["score"] = round(score, 2)
+                hit["matched"] = (phrase_hits or unit_hits)[:6]
+                start = max(0, pos - 65)
+                hit["snippet"] = " ".join(text[start : start + 230].split())
+                scored.append(hit)
+            scored.sort(key=lambda h: (-h["score"], h["filename"], h["page"]))
+            seen = set()
+            for hit in scored:
+                key = hit["material_id"], hit["page"]
+                if key in seen:
                     continue
                 seen.add(key)
-                hit = dict(row)
-                text = hit.pop("content")
-                start = max(0, text.lower().find(query.lower()) - 65)
-                hit["snippet"] = " ".join(text[start : start + 230].split())
                 results.append(hit)
+                if len(results) == limit:
+                    break
             names = con.execute(
                 """SELECT material_id,course,filename,kind FROM materials
-                WHERE (?='' OR course=?) AND kind!='archive' AND filename LIKE ? ESCAPE '!'
-                ORDER BY filename LIMIT ?""",
-                (course, course, pattern, limit),
+                WHERE (?='' OR course=?) AND kind!='archive' AND ("""
+                + " OR ".join("filename LIKE ? ESCAPE '!'" for _ in variants)
+                + ") ORDER BY filename LIMIT ?",
+                (course, course, *map(_like, variants), limit),
             )
             matched = {r["material_id"] for r in results}
             extra = [dict(r, match="filename") for r in names if r["material_id"] not in matched]
-        return {"hits": (extra + results)[:limit], **report}
+        index = {
+            "newly_indexed": report["newly_indexed"],
+            "indexed_total": report["indexed_total"],
+            "indexed_pages": report["indexed_pages"],
+            "unindexed_count": report["unindexed_count"],
+            "skipped_large": report["skipped_large"],
+            "skipped_large_count": report["skipped_large_count"],
+            "failed": report["failed"],
+        }
+        return {
+            "hits": (extra + results)[:limit],
+            "searched_terms": terms[:30],
+            **index,
+            "index_note": (
+                "indexed_total = materials whose text is searchable; indexed_pages = searchable pages; "
+                "newly_indexed = materials indexed during this call (0 means already up to date); "
+                "unindexed_count = materials still waiting (office files convert in the background sync)."
+            ),
+        }

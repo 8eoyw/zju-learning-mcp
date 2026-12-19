@@ -1,0 +1,68 @@
+# 題庫方法標籤＋白紙重寫評分檢查點。擴充方式：banks 下加一個題庫（key 任意），寫 course、source（題庫網址），
+# 再在 problems 下列題號。每題欄位：
+#   methods: 方法標籤（同一方法全庫只用一個名稱；換題依標籤挑題）
+#   required: 是否為作業必做題（換題優先挑必做題）
+#   givens / method_steps: start_problem_session 沒帶時的預設值（只用題目給的數值）
+#   checkpoints: grade_written_solution 用的檢查點（沒寫就從隱藏詳解自動抽，但自動抽的不能拿來判定精熟）
+#     name: 回報時用的名稱（只會說「漏了／錯了哪一步」，不會吐出算式或數值）
+#     step: 對應 method_steps 第幾步；method: 對應的方法標籤
+#     aliases: 學生可能寫的符號（比對等號左邊）
+#     values: 正確值（含單位）；tol: 相對誤差上限（預設 0.03）
+# 也可在 <ZJU_DATA_DIR>/knowledge/problem_methods.yaml 放同格式檔案合併進來。
+version: 1
+banks:
+  ec2024-ch10:
+    course: 电子电路基础
+    title: HW10 频率响应
+    source: https://bc0403.github.io/EC2024/freq.html
+    problems:
+      CH10-KP1-06: {methods: [波特圖標準式], required: true}
+      CH10-KP1-02: {methods: [波特圖標準式, 波特圖繪製], required: true}
+      CH10-KP1-08: {methods: [波特圖標準式, 波特圖繪製], required: true}
+      CH10-KP1-09: {methods: [波特圖標準式, 波特圖繪製], required: true}
+      CH10-KP1-04: {methods: [波特圖讀圖, 波特圖標準式], required: true}
+      CH10-KP1-05: {methods: [波特圖讀圖, 波特圖標準式], required: true}
+      CH10-KP1-07: {methods: [波特圖讀圖, 波特圖標準式], required: true}
+      CH10-KP1-01: {methods: [波特圖讀圖], required: false}
+      CH10-KP1-03: {methods: [波特圖繪製], required: false}
+      CH10-KP2-01: {methods: [濾波器概念], required: false}
+      CH10-KP2-02: {methods: [濾波器概念], required: false}
+      CH10-KP2-03: {methods: [濾波器概念], required: false}
+      CH10-KP3-01:
+        methods: [高頻等效, 米勒, 開路時間常數]
+        required: true
+        givens:
+          R_s: 1 kΩ
+          r_bb': 0.2 kΩ
+          β: "100"
+          C_μ: 0.5 pF
+          C_π: 14.8 pF
+          R_L: 5 kΩ
+          I_CQ: 1 mA
+          V_T: 26 mV
+        method_steps:
+          - 由 I_CQ 與 V_T 求跨導 g_m
+          - 由 β 與 g_m 求 r_π（r_b'e）
+          - 畫高頻小信號等效電路（標出 r_bb'、r_π、C_π、C_μ、g_m 受控源、R_L）
+          - 米勒定理：把跨接的 C_μ 換成輸入端電容，求輸入端總電容
+          - 求輸入端電容看到的等效電阻 R
+          - 開路時間常數：ω_H = 1/(R·C)，再換成 f_H
+        checkpoints:
+          - {id: gm, name: 跨導 g_m, step: 1, method: 高頻等效, aliases: [g_m, gm], values: [1/26 S, 38.46 mS]}
+          - {id: rpi, name: r_π（r_b'e）, step: 2, method: 高頻等效, aliases: [r_π, r_pi, rpi, r_b'e, rb'e, r_be, rbe], values: [2600 Ω, 2.6 kΩ]}
+          - {id: miller, name: 米勒等效後的輸入端電容（米勒）, step: 4, method: 米勒, aliases: ["C'_π", "C_π'", "Cπ'", "C'π", C_M, C_in, C_T, C_tot, "C_pi'", "Cpi'"], values: [111.5 pF]}
+          - {id: req, name: 輸入端等效電阻 R, step: 5, method: 開路時間常數, aliases: [R, R_eq, R', R_in, R_T], values: [821 Ω, 0.821 kΩ]}
+          - {id: wh, name: ω_H, step: 6, method: 開路時間常數, aliases: [ω_H, ω_H1, w_H, omega_H, ωH], values: [10.94e6 rad/s]}
+          - {id: fh, name: 上限截止頻率 f_H, step: 6, method: 開路時間常數, aliases: [f_H, fH], values: [1.74 MHz]}
+      CH10-KP3-02: {methods: [頻率響應概念], required: false}
+      CH10-KP3-03: {methods: [直流, 低頻等效, 短路時間常數], required: true}
+      CH10-KP3-04: {methods: [MOSFET, 中頻增益, 低頻等效, 高頻等效, 短路時間常數, 米勒], required: true}
+      CH10-KP3-05: {methods: [頻率響應概念], required: false}
+      CH10-KP3-06: {methods: [MOSFET, 開路時間常數], required: true}
+      CH10-KP3-07: {methods: [頻率響應概念], required: false}
+      CH10-KP3-08: {methods: [直流, 中頻增益, 低頻等效, 短路時間常數], required: true}
+      CH10-KP3-09: {methods: [直流, 中頻增益, 低頻等效, 高頻等效, 短路時間常數, 開路時間常數, 米勒], required: true}
+      CH10-KP3-10: {methods: [MOSFET, 高頻等效, 開路時間常數], required: true}
+      CH10-KP4-01: {methods: [米勒], required: false}
+      CH10-KP4-02: {methods: [頻率響應概念], required: false}
+      CH10-KP4-03: {methods: [頻率響應概念], required: false}

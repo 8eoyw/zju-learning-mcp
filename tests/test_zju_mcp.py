@@ -481,6 +481,16 @@ def test_tool_registry_and_images(settings):
         "log_learning_event",
         "import_learning_history",
         "refresh_zju",
+        "get_learner_profile",
+        "set_learner_preference",
+        "start_problem_session",
+        "get_active_session",
+        "record_step",
+        "set_phase",
+        "grade_written_solution",
+        "suggest_transfer_problem",
+        "finish_session",
+        "get_prerequisites",
     }
     if not all(shutil.which(x) for x in ("pdftoppm", "pdfinfo")):
         pytest.skip("Poppler")
@@ -867,8 +877,8 @@ def test_handover_import_idempotent(db, settings):
     assert len(events) == 4
     first = db.import_learning_events(events)
     second = db.import_learning_events(events)
-    assert first == {"imported": 4, "skipped_duplicates": 0}
-    assert second == {"imported": 0, "skipped_duplicates": 4}
+    assert first["imported"] == 4 and first["skipped_duplicates"] == 0
+    assert second["imported"] == 0 and second["skipped_duplicates"] == 4
     state = db.get_learning_state("射频电路与系统")
     assert state["counts"]["weakness"] == 2 and state["counts"]["verified"] == 1
     hf = settings.data_dir / "handover.json"

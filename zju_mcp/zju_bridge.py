@@ -14,6 +14,7 @@ from .ext_fetch import (
     fetch_cached_image,
     fetch_cached_page,
     slice_by_problem_ids,
+    split_solutions,
 )
 from .materials import safe_path
 from .sync import cli_command, invoke, run_sync
@@ -177,6 +178,8 @@ class ZjuBridge:
         image_offset: int = 0,
         max_images: int = 6,
         max_chars: int = 12000,
+        hide_solutions: bool = False,
+        store_solutions=None,
     ):
         if not isinstance(url, str) or not url.startswith("https://"):
             raise ValueError("Expected an HTTPS URL")
@@ -189,7 +192,16 @@ class ZjuBridge:
             raise ValueError("Expected at most 40 problem_ids")
         if not self.db.is_ext_url_allowed(url):
             raise ValueError("URL not in assignment link allowlist; call get_assignment_detail first")
+        if type(hide_solutions) is not bool:
+            raise ValueError("hide_solutions must be boolean")
         title, full_text, all_images = fetch_cached_page(self.ext_cache, url)
+        statement_text, sections = split_solutions(full_text)
+        if sections and store_solutions:
+            store_solutions(url, sections)
+        if hide_solutions:
+            full_text = statement_text
+            hidden = {img for s in sections for img in s["solution_images"]}
+            all_images = [img for img in all_images if img not in hidden and f"[IMG:{img}]" in full_text]
         if problem_ids:
             body, target_images = slice_by_problem_ids(full_text, problem_ids)
         else:
@@ -208,6 +220,8 @@ class ZjuBridge:
             if remaining > 0:
                 notes.append(f"[尚有 {remaining} 張圖片，可用 image_offset={image_offset + len(batch)} 繼續讀取]")
         header = f"# {title}\n來源：{url}\n圖片數：{len(target_images)}\n\n" if title else f"來源：{url}\n圖片數：{len(target_images)}\n\n"
+        if hide_solutions and sections:
+            header += "（詳解已隱藏並存入伺服器，只供 grade_written_solution 批改使用）\n\n"
         text = truncate(header + body + ("\n\n" + "\n".join(notes) if notes else ""), max_chars)
         return text, images
 
