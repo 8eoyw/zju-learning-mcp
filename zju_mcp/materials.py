@@ -780,6 +780,19 @@ class Materials:
             done_pages += len(empty)
         return {"ocr_files": done_files, "ocr_pages": done_pages, "ocr_remaining_files": len(rows) - done_files}
 
+    def reset_ocr(self, kinds=("ppt",)) -> dict:
+        """Drop cached OCR and re-index slide PDFs, e.g. after changing the OCR filter."""
+        marks = ",".join("?" * len(kinds))
+        with self.db.connect(write=True) as con:
+            ids = [r[0] for r in con.execute(f"SELECT material_id FROM materials WHERE kind IN ({marks})", kinds)]
+            for mid in ids:
+                con.execute("DELETE FROM material_fts WHERE material_id=?", (mid,))
+                con.execute("DELETE FROM page_ocr WHERE material_id=?", (mid,))
+            con.execute(
+                f"UPDATE materials SET indexed_mtime=NULL, ocr_mtime=NULL WHERE kind IN ({marks})", kinds
+            )
+        return {"reset_materials": len(ids)}
+
     def index_all(self):
         report = self.ensure_indexed(budget=None, convert=True)
         report.update(self.ocr_pending())

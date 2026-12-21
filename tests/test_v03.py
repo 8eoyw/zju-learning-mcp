@@ -218,3 +218,17 @@ def test_legacy_export(tmp_path):
     assert counts == {"events": 1, "session_steps": 1, "sessions": 1}
     assert "## 电子电路基础" in text and "### 第10章" in text
     assert "g_m 分子分母顛倒" in text and "第4步 錯：g_m 顛倒；寫：r=25/0.86；提示 L2" in text
+
+
+def test_ocr_noise_filter():
+    from zju_mcp.ocr import clean_text, keep_line
+
+    noise = ["chap_10m 频率响应- PowerPoint", "文件", "告诉我你想要做什么", "60%", "x", "C1", "RL", "★", "十",
+             "2026/12/18", "7:56", "bc0403.github.io/EC2024/freq.html", "Pchap_10m 频率响应 - PowerP...",
+             "幻灯片第33张，共0..72张", "36"]
+    for line in noise:
+        assert not keep_line(line), line
+    assert not keep_line("VEEASRLETBENNG", 0.54)
+    for line in ["10.4 放大器的低频响应", "解题步骤:", "gmνπ", "极点", "R′ =r.//RD//RL", "ω1 = 1e8, ω2 = 1e6"]:
+        assert keep_line(line, 0.9), line
+    assert clean_text("文件\n1）求解中频增益。\n60%") == "1）求解中频增益。"

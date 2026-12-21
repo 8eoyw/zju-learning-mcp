@@ -21,6 +21,7 @@ Fewer tools, fewer calls per turn. Learning tracking is gone: the chat client's 
 - OCR (optional extra `[ocr]`, RapidOCR / PP-OCR on ONNX Runtime): slide screenshots are OCR'd by a background indexer (`ZJU_INDEX_INTERVAL_SECONDS`, default 1800) and on demand when read; the text goes into the search index. Slide PDFs return `page_times` and `screenshots_before_dedup` from the zju-learning dedup sidecar; `.pages.json` sidecars are no longer listed as materials.
 - Transcript glossary: hand-written per-course `glossary/<course>.yaml` (`replace` and `context_replace`), applied in place with no marks; also applied to search snippets. The automatic same-sound guesses (`〔x?〕`) are gone. Data-dir files override the packaged ones and are re-read on every call.
 - Search expands only whole words and synonym-table entries (no character bigrams such as `勒电`); ASCII synonyms must stand alone (`CE` no longer matches inside `impedance`). Index statistics, `searched_terms` and scores appear only with `debug=true`.
+- OCR output drops noise: confidence < 0.6, PowerPoint ribbon / browser tabs / address bar / taskbar text, page numbers, clock and zoom, lone 1–2 character labels. `zju-mcp-cli reocr` forgets slide OCR so the next index pass redoes it.
 - `list_deadlines` hides answer-key items (`答案`, `参考答案`, `solution`) unless `include_all=true`; times are local strings (`12-27 23:00`).
 
 ### Dependencies

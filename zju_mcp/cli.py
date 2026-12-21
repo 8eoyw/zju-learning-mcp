@@ -32,6 +32,7 @@ def main(argv=None):
     password.add_argument("--write", action="store_true", help="Replace the private hash file")
     commands.add_parser("index", help="Update the local search index")
     commands.add_parser("stats", help="Show database counts")
+    commands.add_parser("reocr", help="Forget OCR text of slide PDFs so the next index pass redoes it")
     exp = commands.add_parser(
         "export-learning-history", help="Write v0.2 learning records (removed feature) to Markdown"
     )
@@ -83,6 +84,8 @@ def main(argv=None):
             fetch_ppt=args.fetch_ppt,
             auto_index=args.auto_index,
         )
+    elif args.command == "reocr":
+        result = Materials(settings, db).reset_ocr()
     elif args.command == "index":
         result = Materials(settings, db).index_all()
     else:

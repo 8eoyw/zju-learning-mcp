@@ -5,8 +5,40 @@ ZJU_OCR=0 disables OCR; ZJU_OCR_THREADS (default 4) caps the ONNX Runtime thread
 """
 
 import os
+import re
 import subprocess
 from threading import Lock
+
+MIN_SCORE = 0.6
+# Window chrome captured with the slide: PowerPoint ribbon/status bar, browser tabs and address bar, taskbar.
+UI_WORDS = {
+    "文件", "开始", "插入", "设计", "切换", "动画", "幻灯片放映", "审阅", "市阅", "视图", "帮助", "共享", "登录",
+    "备注", "批注", "告诉我你想要做什么", "设为默认", "≡ Menu", "On this page", "On this page>",
+}
+UI_PARTS = ("PowerPoint", "PowerP", "Google Chrome", "Chrome 可用", "默认浏览器", "幻灯片第", "Fundamentals of E")
+NUMERIC = re.compile(r"^[\d\s.,:：/%+\-−–—]+$")
+DOMAIN = re.compile(r"(?i)\b[\w-]+\.(?:com|io|cn|org|net|edu|html?|pdf|pptx?)\b")
+CJK = re.compile(r"[\u3400-\u9fff]")
+
+
+def keep_line(text: str, score: float | None = None) -> bool:
+    """Drop OCR noise: low confidence, window chrome, page numbers/clock/zoom, lone 1–2 character labels."""
+    t = " ".join(str(text).split())
+    if not t or (score is not None and score < MIN_SCORE):
+        return False
+    if t in UI_WORDS or any(part in t for part in UI_PARTS):
+        return False
+    if NUMERIC.match(t) or DOMAIN.search(t) or t.endswith(("..", "…")):
+        return False
+    if len(t) <= 2 and not (len(t) == 2 and all(CJK.match(c) for c in t)):
+        return False  # circuit labels (R, C1, gs), single glyphs (★, 十, 日)
+    return True
+
+
+def clean_text(text: str) -> str:
+    """Text-only version of the filter, for OCR text stored before scores were kept."""
+    return "\n".join(line.strip() for line in str(text).splitlines() if keep_line(line))
+
 
 _lock = Lock()
 _engine = None
@@ -44,7 +76,8 @@ def ocr_png(data: bytes) -> str:
     with _lock:  # one model instance; ONNX Runtime already uses several threads per call
         result = _get_engine()(data)
     lines = list(getattr(result, "txts", None) or [])
-    return "\n".join(line.strip() for line in lines if line and line.strip())
+    scores = list(getattr(result, "scores", None) or [None] * len(lines))
+    return "\n".join(" ".join(t.split()) for t, sc in zip(lines, scores) if keep_line(t, sc))
 
 
 def ocr_pdf_page(pdf, page: int, dpi: int = 110) -> str:
