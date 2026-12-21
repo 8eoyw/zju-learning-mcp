@@ -1,22 +1,38 @@
-# 逐字稿專有名詞校正表（電子電路基礎）。
-#   replace：只有在 window 字元範圍內出現任一 context 詞時才替換；沒有 context 表示無條件替換。
-#   mark：不替換，只在原文後標註「原詞〔建議?〕」。
-# 自動擷取（課件高頻術語＋同音比對）的結果一律只標註、不替換。
-version: 1
+# 逐字稿術語表（电子电路基础）。命中就直接取代、不加標記；改完存檔，下次讀取就生效。
+#   replace:          wrong: right，一律取代。純英數詞只比對整個詞（不分大小寫）。
+#   context_replace:  前後 window 個字內出現任一 context 詞才取代，否則保留原文。
+# 部署端可在 <ZJU_DATA_DIR>/glossary/电子电路基础.yaml 追加或覆寫。
 course: 电子电路基础
 window: 20
 replace:
-  - {wrong: 主集点, right: 主极点}
+  西派: C_π
+  西缪: C_μ
+  白塔: β
+  欧米伽: ω
+  摩斯馆: MOS管
+  摩斯管: MOS管
+  模式馆: MOS管
+  BGT: BJT
+  B阶梯: BJT
+  bg t: BJT
+  积极: 基极
+  共发射级: 共发射极
+  共发设计: 共发射极
+  gm: g_m
+  GN: g_m
+  主集点: 主极点
+  上线频率: 上限频率
+  下线频率: 下限频率
+  跨岛: 跨导
+  米乐: 米勒
+  香味: 相位
+context_replace:
+  - {wrong: 小佃农, right: 小电容, context: [电容]}
+  - {wrong: 小店路, right: 小电容, context: [电容]}
+  - {wrong: 小佃农, right: 小信号, context: [模型, 等效, 信号]}
+  - {wrong: 小店路, right: 等效电路, context: [模型, 等效, 信号]}
   - {wrong: 主机点, right: 主极点, context: [频率, 极点, 几点, 基点, 上限, 上线, 概念]}
   - {wrong: 几点, right: 极点, context: [频率, 波特, 零点, 次方, 相位, 增益, 斜率, 上限, 上线, 下限, 下线, 第一个, 三个, 主, 表达式, 读出来, 节点]}
   - {wrong: 基点, right: 极点, context: [频率, 波特, 零点, 次方, 相位, 增益, 斜率, 上限, 上线, 下限, 下线, 三个, 主, 表达式]}
-  - {wrong: 上线频率, right: 上限频率}
-  - {wrong: 下线频率, right: 下限频率}
   - {wrong: 政府, right: 正负, context: [正负, 相位, 符号, 负号, 影响]}
-  - {wrong: gf, right: jf, ascii: true, context: [除以, 分母, 分子, 虚部, 表达式, 项, 频率, 无穷]}
-mark:
-  - {wrong: 香味, suggest: 相位}
-  - {wrong: 肩负, suggest: jf}
-  - {wrong: GAF, suggest: jf}
-  - {wrong: 跨岛, suggest: 跨导}
-  - {wrong: 米乐, suggest: 米勒}
+  - {wrong: gf, right: jf, context: [除以, 分母, 分子, 虚部, 表达式, 项, 频率, 无穷]}

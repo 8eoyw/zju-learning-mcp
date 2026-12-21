@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import secrets
 import shutil
 import sqlite3
@@ -43,6 +44,8 @@ def settings(tmp_path, monkeypatch):
     cli = tmp_path / "fake.py"
     cli.write_text("raise SystemExit(1)")
     monkeypatch.setenv("ZJU_CLI", str(cli))
+    monkeypatch.setenv("ZJU_INDEX_INTERVAL_SECONDS", "0")
+    monkeypatch.setenv("ZJU_OCR", "0")
     cfg = Settings.from_env()
     cfg.data_dir.mkdir()
     return cfg
@@ -173,7 +176,8 @@ def test_index_budget_and_large(materials, settings):
     with (folder / "big.pdf").open("wb") as handle:
         handle.truncate(LARGE + 1)
     assert materials.ensure_indexed(budget=1)["unindexed_count"] == 2
-    report = materials.search_materials("big")
+    assert "skipped_large" not in materials.search_materials("big")
+    report = materials.search_materials("big", debug=True)
     assert report["skipped_large"] == [report["hits"][0]["material_id"]]
     assert report["hits"][0]["match"] == "filename"
     assert len(materials.search_materials("hello")["hits"]) == 3
@@ -187,7 +191,8 @@ def test_pdf_render_and_office_cache(settings, materials, monkeypatch):
     hit = materials.search_materials("scan")["hits"][0]
     mid = hit["material_id"]
     assert hit["match"] == "filename"
-    assert materials.read_material(mid)["total_pages"] == 2
+    blank = materials.read_material(mid)
+    assert blank["total_pages"] == 2 and blank["no_text_layer"] and "render_material_pages" in blank["hint"]
     result = materials.render_material_pages(mid, [2, 1, 2], 150)
     assert [r[0] for r in result] == [2, 1]
     for _, data, mime in result:
@@ -245,10 +250,10 @@ def test_deadlines(settings, db, monkeypatch):
 
     monkeypatch.setattr(subprocess, "run", run)
     bridge = ZjuBridge(settings, db)
-    result = bridge.list_deadlines()
+    result = bridge.list_deadlines()["deadlines"]
     assert [r["urgency"] for r in result] == ["overdue", "urgent_48h", "soon_7d", "later"]
-    assert all(r["end_time"].endswith("+08:00") and "private" not in r for r in result)
-    assert len(bridge.list_deadlines(1)) == 2 and len(calls) == 1
+    assert all(re.fullmatch(r"(\d{4}-)?\d\d-\d\d \d\d:\d\d", r["due"]) and "private" not in r for r in result)
+    assert len(bridge.list_deadlines(1)["deadlines"]) == 2 and len(calls) == 1
     bridge.list_deadlines(force=True)
     assert calls == [(["todo", "--json"], 30)] * 2
     detail = bridge.get_assignment_detail("123")
@@ -278,30 +283,6 @@ def test_sync_failure_no_retry(settings, db, monkeypatch):
     monkeypatch.setattr(subprocess, "run", fail)
     assert ZjuBridge(settings, db).refresh_zju("Circuits") == {"status": "failed"}
     assert calls == ["courses", "sync"]
-
-
-def test_events(db, monkeypatch):
-    args = ("Circuits", "KCL", "delivered", "example")
-    monkeypatch.setattr("zju_mcp.db.time.time", lambda: 100)
-    event = db.log_learning_event(*args)
-    monkeypatch.setattr("zju_mcp.db.time.time", lambda: 159)
-    assert db.log_learning_event(*args)["id"] == event["id"]
-    monkeypatch.setattr("zju_mcp.db.time.time", lambda: 160)
-    assert not db.log_learning_event(*args)["deduplicated"]
-    db.log_learning_event("Circuits", "KCL", "weakness", weakness="signs")
-    db.log_learning_event("Other", "A", "engaged")
-    state = db.get_learning_state("Circuits", 1)
-    assert state["counts"] == {"delivered": 2, "weakness": 1}
-    assert len(state["recent"]) == 1 and state["recent"][0]["weakness"] == "signs"
-    for invalid in (("", "x", "verified"), ("A", " ", "verified"), ("A", "B", "mastered")):
-        with pytest.raises(ValueError):
-            db.log_learning_event(*invalid)
-    with pytest.raises(ValueError):
-        db.log_learning_event(*args, material_ids=["../bad"])
-    with db.connect() as con:
-        assert con.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
-        with pytest.raises(sqlite3.IntegrityError):
-            con.execute("UPDATE learning_events SET status='bad'")
 
 
 @pytest.fixture
@@ -469,29 +450,19 @@ def test_tool_registry_and_images(settings):
     server = create_server(settings)
     tools = asyncio.run(server.list_tools())
     assert {t.name for t in tools} == {
+        "weekly_overview",
+        "get_problem",
+        "get_solution",
         "list_courses",
         "list_deadlines",
         "get_assignment_detail",
-        "fetch_assignment_link",
         "list_materials",
         "search_materials",
         "read_material",
         "render_material_pages",
-        "get_learning_state",
-        "log_learning_event",
-        "import_learning_history",
         "refresh_zju",
-        "get_learner_profile",
-        "set_learner_preference",
-        "start_problem_session",
-        "get_active_session",
-        "record_step",
-        "set_phase",
-        "grade_written_solution",
-        "suggest_transfer_problem",
-        "finish_session",
-        "get_prerequisites",
     }
+    assert len(server.instructions.splitlines()) <= 15
     if not all(shutil.which(x) for x in ("pdftoppm", "pdfinfo")):
         pytest.skip("Poppler")
     path = settings.courses_dir / "Circuits/page.pdf"
@@ -753,7 +724,7 @@ def test_sync_status_403_and_lock(settings, db, fake, monkeypatch):
     assert secret not in report and not json.loads(report)["ok"]
     materials = Materials(settings, db)
     assert materials.list_materials("Circuits")["missing"] == [{"filename": "absent.pdf", "error": 403}]
-    assert not materials.list_materials("Other")["missing"]
+    assert not materials.list_materials("Other").get("missing")
     with settings.sync_lock.open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         assert run_sync(settings, db) == {"status": "busy"}
@@ -800,12 +771,11 @@ def test_list_materials_date_filter_and_index_totals(materials, settings):
     (tdir / "2026-12-18第1-2节.txt").write_text("latest lecture bode plot")
     res = materials.list_materials(course="", since="2026-12-10", until="2026-12-20")
     assert [m["filename"] for m in res["materials"]] == ["2026-12-18第1-2节.txt"]
-    assert res["materials"][0]["date"] == "2026-12-18"
-    assert res["materials"][0]["date_source"] == "filename"
+    assert res["materials"][0]["date"] in ("12-18", "2026-12-18")
     assert res["materials"][0]["course"] == "Circuits"
-    first = materials.search_materials("bode")
+    first = materials.search_materials("bode", debug=True)
     assert first["indexed_total"] == 2 and first["indexed_pages"] >= 2 and first["newly_indexed"] == 2
-    second = materials.search_materials("bode")
+    second = materials.search_materials("bode", debug=True)
     assert second["newly_indexed"] == 0 and second["indexed_total"] == 2 and second["indexed_pages"] >= 2
 
 
@@ -860,31 +830,6 @@ def test_ext_fetch_html_and_problem_slice(settings, db, monkeypatch):
         "https://example.github.io/bank/freq.html", problem_ids=["CH10-KP3-01"]
     )
     assert "CH10-KP3-01" in res_text and len(res_imgs) == 1
-
-
-def test_handover_import_idempotent(db, settings):
-    from zju_mcp.cli import main
-    from zju_mcp.handover import parse_handover
-
-    md = """
-    # 交接
-    ## 射频电路与系统
-    - 已學：第 1 課射頻定義
-    - 易錯：開路線沿線旋轉與電抗正負；SWR 公式
-    - 已驗證：Smith Chart 基礎換算
-    """
-    events = parse_handover(md)
-    assert len(events) == 4
-    first = db.import_learning_events(events)
-    second = db.import_learning_events(events)
-    assert first["imported"] == 4 and first["skipped_duplicates"] == 0
-    assert second["imported"] == 0 and second["skipped_duplicates"] == 4
-    state = db.get_learning_state("射频电路与系统")
-    assert state["counts"]["weakness"] == 2 and state["counts"]["verified"] == 1
-    hf = settings.data_dir / "handover.json"
-    hf.write_text(json.dumps([{"course": "Circuits", "topic": "Bode", "status": "delivered"}]))
-    main(["import-handover", str(hf)])
-    assert db.get_learning_state("Circuits")["counts"]["delivered"] == 1
 
 
 def test_assignment_detail_with_images_preserves_query_and_registers_links(settings, db, monkeypatch):

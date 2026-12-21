@@ -2,19 +2,19 @@
 
 [简体中文](README.md) · [MIT](LICENSE)
 
-將學在浙大的待辦、作業說明和本機教材接到支援 Streamable HTTP 的 MCP 用戶端。單人使用，一台 Linux VPS 即可執行。伺服器提供 OAuth 授權、SQLite 全文搜尋、按頁閱讀和學習記錄；[zju-learning-cli](https://github.com/8eoyw/zju-learning-cli) 負責登入與下載。無需其他後端，不提供提交作業的工具。
+將學在浙大的待辦、作業說明和本機教材接到支援 Streamable HTTP 的 MCP 用戶端。單人使用，一台 Linux VPS 即可執行。伺服器提供 OAuth 授權、SQLite 全文搜尋、按頁閱讀、作業題庫與課堂截圖 OCR；[zju-learning-cli](https://github.com/8eoyw/zju-learning-cli) 負責登入與下載。無需其他後端，不提供提交作業的工具。
 
 **推薦 Docker Compose + Caddy**：自動申請和更新 HTTPS 憑證。已有反向代理或希望由系統管理服務時，選 [systemd](#systemd)。兩種方式選一種即可。只有本機課件也能用，不必先登入學校帳號。
 
 ## 特色功能
 
 - **多平台官方網頁端直連**：內建 **ChatGPT**、**Claude.ai** 和 **Gemini 網頁版**的 OAuth 回呼白名單，支援動態用戶端註冊（DCR）與 PKCE（S256），不用自建聊天介面；接入步驟見 [連線用戶端](#connect)。
-- **AI 主動按需檢索**：不再需要提前把課件打包上傳。伺服器維護零 token 的 SQLite FTS5 全文索引，`search_materials` 回傳 `indexed_total` / `indexed_pages`（`newly_indexed: 0` 表示索引已是最新）；`list_materials` 支援 `course=""` 與 `days` / `since` / `until` 跨課日期篩選（「本週」視角）。
-- **看懂公式、作業圖片與外部題庫**：`render_material_pages` 可按頁把 PDF / Office 課件轉為圖片（每次 1–4 頁）；`get_assignment_detail` 自動下載作業內嵌圖片並回傳（需 `courses.zju.edu.cn` session）；`fetch_assignment_link` 可安全抓取作業連到的外部題庫頁面與電路圖（僅限作業中出現的 HTTPS 連結，並對 GitHub Pages 還原 MathJax 原生 LaTeX）。
-- **跨對話學習進度追蹤與交接匯入**：自動記錄講解（`delivered`）、互動（`engaged`）、驗證（`verified`）、跳過（`skipped`）與薄弱點；支援 `import_learning_history` 工具與 `zju-mcp-cli import-handover` 冪等匯入 Markdown / JSON 交接文件。
-- **蘇格拉底式解題流程（預設）**：先讀 `get_learner_profile`，依 `tutoring_style` 教學。解題 session 分三段：`guided`（學生先說下一步要求什麼、自己寫出每一行算式，存進 answer_sheet）→ `cold_rewrite`（白紙重寫，`grade_written_solution` 逐行比對隱藏詳解，只指出錯行與漏掉的步驟，不給正確算式）→ `transfer`（`suggest_transfer_problem` 依方法標籤挑同方法的新題，提示階梯 L1–L4 全程記錄）。
-- **精熟度以「能獨立寫出來」為準**：學習狀態新增 `guided_done`、`cold_rewrite_pass`、`transfer_pass`；只有換題通過且最高提示 ≤ L1 才把方法標成 verified。`get_learning_state` 依方法彙總（例如「米勒：講過，白紙重寫通過，換題未做」），並列出下次開場要先做冷啟動題的方法。
-- **隱藏詳解與前提知識圖**：`fetch_assignment_link` 在蘇格拉底模式預設只回題目與題圖，詳解存進資料庫只供批改；`get_prerequisites` 回傳前提鏈與每個節點的學習狀態。方法標籤、前提圖、同義詞與逐字稿校正表都是可擴充的 YAML（`zju_mcp/knowledge/`，可用 `<ZJU_DATA_DIR>/knowledge/` 覆蓋）。
+- **11 個工具、一次呼叫拿到要的東西**：問「這週」用 `weekly_overview`，一次回傳各課的截止作業（`hours_left`、`urgency`）與新逐字稿、課堂截圖、講義，每門課一個區塊；問某題用 `get_problem(course, hw, problem_id)`，伺服器自己串起找作業 → 讀作業說明 → 抓外部題庫 → 切出該題與題圖。
+- **詳解預設隱藏**：`get_problem` 只回題目與題圖，詳解抓題時就存進資料庫，批改學生的解答或學生明說要看答案時才用 `get_solution` 取出。
+- **課程名稱怎麼寫都行**：所有 `course` 參數都吃別名、簡稱與繁簡寫法（以拼音比對；別名在 `course_aliases.yaml`，例：電路＝电子电路基础、RF＝射频电路与系统、大物＝大学物理基础Ⅱ）。對不到時回傳最接近的課程名稱讓 AI 重選，不直接報錯。
+- **課堂截圖可搜尋**：智雲 PPT（課堂截圖組成的 PDF）由背景索引用 RapidOCR（PP-OCR 模型）做中英混排 OCR，結果進全文索引；`read_material` 讀到沒有文字層的頁會回 OCR 文字，沒有 OCR 時回 `no_text_layer` 提示改用 `render_material_pages`。截圖在 zju-learning 端已去重，每頁附 `page_times`（在錄影中出現的時間）。
+- **逐字稿術語校正**：按課程分開的手動術語表 `glossary/<課程>.yaml`（例：西派→C_π、白塔→β、摩斯馆→MOS管），命中直接取代、不加標記，搜尋 snippet 也套用；直接改 YAML，下一次讀取就生效。
+- **按日期定位教材**：`read_material(course="電路", date="12-18", kind="ppt")` 直接讀到那天的課件，多筆符合時回候選清單。
 - **單台 VPS 獨立部署**：Docker Compose + Caddy 一鍵起 HTTPS，或裸機 systemd；無需額外後端或資料庫服務。
 - **安全邊界清晰**：單使用者 PBKDF2 通行密語驗證，權杖僅存 SHA-256 雜湊，不暴露 8460 到公網，也不提供自動提交作業的工具。
 
@@ -122,7 +122,7 @@ journalctl -u zju-mcp-sync.service -n 20 --no-pager
 
 - `courses` 非空時，只同步課程名或 ID 包含任一指定字串的課程；`ignore` 優先排除。課程清單來自 `zju courses`，預設是最新學年。課件按 ID 各嘗試一次，每次最多 300 秒。
 - 智雲的課程 ID 與學在浙大不同。`transcript --days N` 和 `ppt --days N` 按智雲課表抓取，**不受上述課件名單限制**。若不希望下載其他課的內容，把這兩項設為 `false`。指定 `--course` 時只同步一個完整名稱或 ID，跳過跨課的智雲步驟；重名時用 ID。索引步驟仍掃描所有允許的本機課程。
-- 本機匯入：按 `courses/<課程名>/` 分目錄存放 PDF、PPT/PPTX、DOC/DOCX、TXT 或 Markdown，確保服務使用者可讀，再執行 `index`。Office 依賴 LibreOffice，PDF 依賴 Poppler；掃描件可按頁看圖，不內建 OCR。超過 100 MiB 的檔案跳過全文索引。
+- 本機匯入：按 `courses/<課程名>/` 分目錄存放 PDF、PPT/PPTX、DOC/DOCX、TXT 或 Markdown，確保服務使用者可讀，再執行 `index`。Office 依賴 LibreOffice，PDF 依賴 Poppler。沒有文字層的智雲 PPT 會在背景 OCR（需安裝 `[ocr]` 額外套件：`pip install '.[ocr]'`；Docker 映像已內含）；其他掃描件在 `read_material` 讀到時才 OCR 該幾頁，也可按頁看圖。超過 100 MiB 的檔案跳過全文索引。
 - `data/sync_courses.json` 儲存 ID 與名稱，`data/sync_status.json` 記錄最近一次執行的起止時間、步驟及失敗資訊。同步共用非阻塞檔案鎖；`busy` 表示已有任務，`missing_cli` 表示需安裝 CLI 或設定 `ZJU_CLI`，`courses_failed` 時檢查登入和網路。缺失的 403 檔案可透過 `list_materials` 檢視。
 
 指令範例（Docker 下加字首 `docker compose exec mcp`；裸機請使用服務帳號和相同的環境變數，手動觸發完整同步可直接啟動上述 oneshot 服務）：
@@ -132,7 +132,7 @@ zju-mcp-cli sync --days 3
 zju-mcp-cli sync --course '<課程名或 ID>' --no-index
 zju-mcp-cli sync --no-ppt --no-transcript
 zju-mcp-cli index
-zju-mcp-cli import-handover handover.md --course '課程名'
+zju-mcp-cli export-learning-history
 zju-mcp-cli stats
 zju-mcp-cli sync-loop
 ```
@@ -151,6 +151,8 @@ zju-mcp-cli sync-loop
 | `ZJU_DATA_DIR` / `ZJU_COURSES_DIR` | `./data` / `./courses` |
 | `ZJU_CLI` / `ZJU_PYTHON` | 優先使用 PATH 中的 `zju`，否則使用 `./vendor/zju-learning-cli/zju.py`；腳本由目前的 Python 直譯器執行 |
 | `ZJU_SYNC_INTERVAL_SECONDS` | `sync-loop` 等待秒數，預設 7200，最低 300 |
+| `ZJU_INDEX_INTERVAL_SECONDS` | 背景索引與 OCR 的間隔秒數，預設 1800；`0` 關閉 |
+| `ZJU_OCR` / `ZJU_OCR_THREADS` | `0` 關閉 OCR（預設開，需 `[ocr]` 套件）／每頁 OCR 用的 ONNX Runtime 執行緒數，預設 4 |
 | `ZJU_SYNC_CMD` / `ZJU_SYNC_CWD` | 預設空，使用內建同步。可用可信的本機指令替換同步流程（不經 shell，單課追加 `--course`；其他內建選項不轉發） |
 | `ZJU_ALLOWED_HOSTS` | 預設允許公開位址的主機名、含埠位址和本機健康檢查；逗號分隔的明確設定值會替換預設清單 |
 | `ZJU_ALLOWED_REDIRECT_PREFIXES` | OAuth 回呼字首清單。預設支援 ChatGPT、Claude、Gemini 和本機回呼；建議按實際用戶端限縮到已核對的回呼路徑 |
@@ -159,27 +161,19 @@ zju-mcp-cli sync-loop
 
 | 工具 | 用途 |
 | --- | --- |
+| `weekly_overview` | 一次看這週：各課截止作業（含 `hours_left`、`urgency`）與最近新增的逐字稿、課堂截圖、講義，按課程分組 |
+| `get_problem` | 一次取得作業題目：`hw` 吃 `HW11`、`11`、`HW11 反馈`、`第十四章`；`problem_id` 吃 `KP3-03` 或 `CH10-KP3-03`；只給 `hw` 回題目清單（題號＋一行題幹）；題圖以圖片回傳，詳解隱藏 |
+| `get_solution` | 讀出 `get_problem` 時存下的詳解與詳解圖；只在批改學生解答或學生要求看答案時用 |
 | `list_courses` | 檢視課程、檔案數量和本機可用性 |
-| `list_deadlines` | 按 UTC+8 檢視逾期與即將截止的作業 |
-| `get_assignment_detail` | 按活動 ID 讀取作業要求、內嵌圖片、附件和提交狀態 |
-| `fetch_assignment_link` | 安全抓取作業中連到的外部題庫頁面與圖片（支援 `problem_ids` 切片；`hide_solutions` 在蘇格拉底模式預設開，詳解只存進資料庫） |
-| `list_materials` | 按課程、型別或日期（`days` / `since` / `until`）列出檔案及已知缺失項；日期優先用平台上傳時間（`date_source: platform`） |
-| `search_materials` | 搜尋檔名和正文：同義詞／異體字展開（米勒＝密勒＝Miller）、中文 bigram 部分比對、英文不分大小寫，依命中排序；`index_note` 說明各索引欄位 |
-| `read_material` | 按頁讀取文字；逐字稿套用課程校正表（不確定處標「原詞〔建議?〕」）並偵測語言錯配；智雲 PPT 附 `page_times` |
-| `render_material_pages` | 每次將 1–4 頁轉為圖片 |
-| `get_learning_state` | 學習進度、近期記錄、學生偏好、各方法精熟度、待做冷啟動題的方法、進行中的 session |
-| `log_learning_event` | 記錄講解、互動、驗證、跳過或薄弱點（`weakness` 寫錯在哪、`weakness_cause` 寫原因） |
-| `import_learning_history` | 從 Markdown 或 JSON 交接文件冪等匯入（自動拆 point/cause、「答對」改 verified、合併相近弱點） |
+| `list_deadlines` | 按 UTC+8 檢視逾期與即將截止的作業；「答案」「参考答案」「solution」類項目預設不列（`include_all=true` 可看） |
+| `get_assignment_detail` | 按活動 ID 讀取作業要求、內嵌圖片、附件和提交狀態；給沒有外部題庫的作業用 |
+| `list_materials` | 按課程、型別或日期（`days` / `since` / `until`）列出檔案及已知缺失項 |
+| `search_materials` | 搜尋檔名和正文（含 OCR 文字）：只展開整詞與同義詞表（米勒＝密勒＝Miller），不切字；逐字稿 snippet 套用術語表；索引統計放在 `debug=true` |
+| `read_material` | 按 `material_id` 或 `course` + `date` + `kind` 讀頁；逐字稿套用術語表並偵測語言錯配；智雲 PPT 附 OCR 文字與 `page_times` |
+| `render_material_pages` | 每次將 1–4 頁轉為圖片（電路圖、Smith chart、密集公式） |
 | `refresh_zju` | 觸發同步，成功後更新待辦；可指定單課 |
-| `get_learner_profile` / `set_learner_preference` | 學生偏好：`tutoring_style`（socratic／complete）、`diagram_format`、`banned_emoji`、`language`、`notes` |
-| `start_problem_session` | 開始（或接續）解題 session：題目 givens、解題套路 method_steps、方法標籤；題庫內的題目自動帶入 |
-| `get_active_session` | 每輪取得題目、givens、套路、進度列、phase 規則與學生的 answer_sheet |
-| `record_step` | 記錄學生說的下一步（`student_plan`）、寫的算式（`student_line`）、對錯與提示級數 |
-| `set_phase` | 切換 `guided` / `cold_rewrite` / `transfer` |
-| `grade_written_solution` | 白紙重寫逐行比對隱藏詳解，只回每行對錯與漏掉的步驟名稱 |
-| `suggest_transfer_problem` | 依方法標籤挑還沒獨立做過的題目，必做題優先 |
-| `finish_session` | 結束 session；換題通過記 `transfer_pass`，最高提示 ≤ L1 再記 verified |
-| `get_prerequisites` | 前提知識鏈與每個節點的狀態（只在卡在前提時用） |
+
+學習追蹤（v0.2 的 learner profile、解題 session 等）已在 v0.3 移除，改由聊天端自己的記憶處理；舊資料可用 `zju-mcp-cli export-learning-history` 匯出成 Markdown。
 
 ## 安全與維護
 

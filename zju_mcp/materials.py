@@ -12,14 +12,17 @@ from zoneinfo import ZoneInfo
 
 from PIL import Image
 
+from . import ocr
 from .config import Settings, bounded, check_id, checked, course_allowed, truncate
+from .courses import resolve
 from .db import Database
-from .glossary import apply_glossary
-from .knowledge import CJK_RUN, Knowledge
+from .glossary import apply_glossary, reverse_terms
+from .knowledge import Knowledge, word_pattern
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 DATE_RE = re.compile(r"(?<!\d)(20\d{2})[-_./]?([01]\d)[-_./]?([0-3]\d)(?!\d)")
 ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+SHORT_DATE_RE = re.compile(r"^(?:(\d{4})[-/.])?(\d{1,2})[-/.](\d{1,2})$")
 
 ARCHIVES = {".zip", ".rar", ".7z", ".z01", ".tar", ".gz"}
 OFFICE = {".ppt", ".pptx", ".doc", ".docx"}
@@ -27,7 +30,34 @@ TEXT = {".md", ".txt"}
 SUPPORTED = TEXT | OFFICE | {".pdf"}
 KINDS = {"all", "transcript", "ppt", "homework", "report", "archive", "lecture", "other"}
 PAGE_SIZE = 3000
+SIDECAR = ".pages.json"  # slide timestamps written next to a deduplicated PDF, not a material
 LARGE = 100 * 1024 * 1024
+MIN_TEXT = 5  # fewer non-space characters than this = the page has no text layer
+ONDEMAND_OCR_PAGES = 8
+NO_TEXT_HINT = "這份是掃描/截圖，請用 render_material_pages"
+
+
+def has_text(text: str) -> bool:
+    return len(re.sub(r"\s+", "", text or "")) >= MIN_TEXT
+
+
+def parse_day(value: str) -> str:
+    """'12-18', '12/18', '2026-12-18' -> ISO date; a bare month-day takes the nearest such date not in the future."""
+    value = checked(value, 10, True)
+    m = SHORT_DATE_RE.match(value)
+    if not m:
+        raise ValueError("Expected date like 12-18 or 2026-12-18")
+    today = datetime.now(SHANGHAI).date()
+    year = int(m[1]) if m[1] else today.year
+    parsed = date(year, int(m[2]), int(m[3]))
+    if not m[1] and parsed > today + timedelta(days=7):
+        parsed = date(year - 1, parsed.month, parsed.day)
+    return parsed.isoformat()
+
+
+def short_date(iso: str) -> str:
+    """'2026-12-18' -> '12-18' within the current year, unchanged otherwise."""
+    return iso[5:] if iso[:4] == str(datetime.now(SHANGHAI).year) else iso
 
 
 def safe_path(root: Path, rel: str | Path) -> Path:
@@ -195,15 +225,6 @@ def published_times(root: Path) -> dict[str, str]:
     return out
 
 
-def ngram_units(query: str) -> list[str]:
-    """CJK bigrams plus ASCII words of the query, used for partial (OR) matching."""
-    units = []
-    for run in CJK_RUN.findall(query):
-        units += [run] if len(run) == 1 else [run[i : i + 2] for i in range(len(run) - 1)]
-    units += [w for w in re.findall(r"[A-Za-z0-9_]{2,}", query)]
-    return list(dict.fromkeys(u.lower() for u in units))
-
-
 def _like(term: str) -> str:
     escaped = term.replace("!", "!!").replace("%", "!%").replace("_", "!_")
     return "%" + re.sub(r"\s+", "%", escaped.strip()) + "%"
@@ -259,7 +280,7 @@ class Materials:
                 dirs[:] = [d for d in dirs if not d.startswith(".") and not (Path(base) / d).is_symlink()]
                 for filename in names:
                     path = Path(base) / filename
-                    if filename.startswith(".") or path.is_symlink() or not path.is_file():
+                    if filename.startswith(".") or filename.endswith(SIDECAR) or path.is_symlink() or not path.is_file():
                         continue
                     rel = path.relative_to(self.root)
                     try:
@@ -289,6 +310,7 @@ class Materials:
             ]
             for mid in stale:
                 con.execute("DELETE FROM material_fts WHERE material_id=?", (mid,))
+                con.execute("DELETE FROM page_ocr WHERE material_id=?", (mid,))
                 con.execute("DELETE FROM materials WHERE material_id=?", (mid,))
                 old.pop(mid)
             con.executemany(
@@ -298,6 +320,11 @@ class Materials:
             )
         return courses
 
+    def resolve_course(self, course: str) -> str:
+        """Alias/Traditional/short name -> synced course name ('' stays ''); raises CourseNotFound."""
+        course = checked(course, 200, True)
+        return resolve(course, self._courses(), self.knowledge) if course else ""
+
     def list_courses(self):
         with self.lock:
             courses = self._scan("")
@@ -306,6 +333,25 @@ class Materials:
                 con.execute("SELECT course,count(*) FROM materials WHERE kind!='archive' GROUP BY course")
             )
         return [dict(c, materials=counts.get(c["course"], 0)) for c in courses]
+
+    def _dated_rows(self, course, kind, include_archives):
+        with self.lock:
+            self._scan(course)
+        with self.db.connect() as con:
+            rows = con.execute(
+                """SELECT material_id,course,rel_path,filename,kind,pages,size_bytes,mtime FROM materials
+                WHERE (?='' OR course=?) AND (?='all' OR kind=?) AND (? OR kind!='archive')
+                ORDER BY filename,rel_path""",
+                (course, course, kind, kind, include_archives or kind == "archive"),
+            ).fetchall()
+        published = published_times(self.root)
+        out = []
+        for r in rows:
+            item_date, _ = extract_material_date(r["rel_path"], r["mtime"], published.get(r["rel_path"], ""))
+            named = next(iter(DATE_RE.finditer(r["filename"])), None)
+            name_date = f"{named[1]}-{named[2]}-{named[3]}" if named else ""
+            out.append((r, item_date, name_date))
+        return out
 
     def list_materials(
         self,
@@ -317,7 +363,7 @@ class Materials:
         until="",
         days=0,
     ):
-        course = checked(course, 200, True)
+        course = self.resolve_course(course)
         bounded(limit, 1, 200)
         bounded(days, 0, 365)
         since = _check_date(since)
@@ -330,21 +376,8 @@ class Materials:
         if kind not in KINDS or type(include_archives) is not bool:
             raise ValueError("Invalid material filter")
         filtering_by_date = bool(since or until or days > 0)
-        with self.lock:
-            self._scan(course)
-        with self.db.connect() as con:
-            rows = con.execute(
-                """SELECT material_id,course,rel_path,filename,kind,pages,size_bytes,mtime FROM materials
-                WHERE (?='' OR course=?) AND (?='all' OR kind=?) AND (? OR kind!='archive')
-                ORDER BY filename,rel_path""",
-                (course, course, kind, kind, include_archives or kind == "archive"),
-            ).fetchall()
         items = []
-        published = published_times(self.root)
-        for r in rows:
-            item_date, date_source = extract_material_date(
-                r["rel_path"], r["mtime"], published.get(r["rel_path"], "")
-            )
+        for r, item_date, _ in self._dated_rows(course, kind, include_archives):
             if since and item_date < since:
                 continue
             if until and item_date > until:
@@ -353,24 +386,42 @@ class Materials:
                 "material_id": r["material_id"],
                 "filename": r["filename"],
                 "kind": r["kind"],
-                "pages": r["pages"],
-                "size_bytes": r["size_bytes"],
-                "date": item_date,
-                "date_source": date_source,
+                "date": short_date(item_date),
+                "_iso": item_date,
             }
+            if r["pages"]:
+                entry["pages"] = r["pages"]
             if not course:
                 entry["course"] = r["course"]
             items.append(entry)
         if filtering_by_date:
-            items.sort(key=lambda x: (x["date"], x.get("course", ""), x["filename"]), reverse=True)
+            items.sort(key=lambda x: (x["_iso"], x.get("course", ""), x["filename"]), reverse=True)
+        for entry in items:
+            entry.pop("_iso")
         missing = missing_files(_json(self.settings.sync_status), course) if course else []
-        return {
-            "materials": items[:limit],
-            "missing": missing[:limit],
-            "has_more": len(items) > limit or len(missing) > limit,
-            **({"since": since} if since else {}),
-            **({"until": until} if until else {}),
-        }
+        result = {"materials": items[:limit], "has_more": len(items) > limit or len(missing) > limit}
+        if missing:
+            result["missing"] = missing[:limit]
+        if since:
+            result["since"] = since
+        if until:
+            result["until"] = until
+        return result
+
+    def locate(self, course, date_value, kind="all"):
+        """Materials of one course dated date_value (filename date or platform date), optionally of one kind."""
+        course = self.resolve_course(course)
+        if not course:
+            raise ValueError("course is required with date")
+        day = parse_day(date_value)
+        if kind not in KINDS:
+            raise ValueError("kind must be transcript, ppt, lecture, homework, report, other or all")
+        hits = [
+            {"material_id": r["material_id"], "filename": r["filename"], "kind": r["kind"], "date": short_date(day)}
+            for r, item_date, name_date in self._dated_rows(course, kind, False)
+            if day in (item_date, name_date)
+        ]
+        return course, day, hits
 
     def _lookup(self, mid):
         check_id(mid)
@@ -443,12 +494,67 @@ class Materials:
                 out[str(entry["page"])] = entry.get("times") or entry.get("time")
         return out
 
-    def read_material(self, material_id, start_page=1, end_page=8, max_chars=12000, apply_glossary_fix=True):
+    def dedup_info(self, path: Path) -> dict:
+        side = _json(path.with_name(path.name + ".pages.json"))
+        frames = side.get("frames_total")
+        return {"screenshots_before_dedup": frames} if isinstance(frames, int) else {}
+
+    # ---------- OCR ----------
+    def _cached_ocr(self, mid, mtime, pages) -> dict[int, str]:
+        if not pages:
+            return {}
+        with self.db.connect() as con:
+            rows = con.execute(
+                f"SELECT page,text FROM page_ocr WHERE material_id=? AND mtime=? AND page IN ({','.join('?' * len(pages))})",
+                (mid, mtime, *pages),
+            ).fetchall()
+        return {r["page"]: r["text"] for r in rows}
+
+    def _ocr_pages(self, mid, mtime, pdf, pages, max_new=None) -> dict[int, str]:
+        """OCR text for the given pages: cached rows first, then OCR (stored) when available."""
+        found = self._cached_ocr(mid, mtime, pages)
+        todo = [p for p in pages if p not in found][:max_new]
+        if todo and ocr.enabled():
+            for page in todo:
+                try:
+                    text = ocr.ocr_pdf_page(pdf, page)
+                except Exception:
+                    break
+                found[page] = text
+                with self.db.connect(write=True) as con:
+                    con.execute("INSERT OR REPLACE INTO page_ocr VALUES(?,?,?,?)", (mid, mtime, page, text))
+        return found
+
+    def read_material(
+        self,
+        material_id="",
+        start_page=1,
+        end_page=8,
+        max_chars=12000,
+        apply_glossary_fix=True,
+        course="",
+        date_value="",
+        kind="all",
+    ):
+        if not material_id:
+            if not (course and date_value):
+                raise ValueError("Give material_id, or course + date (+ kind)")
+            course, day, hits = self.locate(course, date_value, kind)
+            if len(hits) != 1:
+                return {
+                    "course": course,
+                    "date": short_date(day),
+                    "kind": kind,
+                    ("candidates" if hits else "no_match"): hits or True,
+                    "hint": "多筆符合，請用 material_id 或 kind 指定。" if hits else "這天沒有符合的教材，可用 list_materials 查看。",
+                }
+            material_id = hits[0]["material_id"]
         bounded(start_page, 1, 100000)
         bounded(end_page, start_page, min(start_page + 49, 100000))
         bounded(max_chars, 1, 50000)
         row, path = self._lookup(material_id)
         mtime = path.stat().st_mtime
+        pdf = None
         if row["ext"] in TEXT:
             pages = []
             for total, chunk in enumerate(virtual_pages(path), 1):
@@ -462,7 +568,7 @@ class Materials:
         if start_page > total:
             raise ValueError("Page out of range")
         end = min(end_page, total)
-        text = "\n\f\n".join(pages)
+        pages = (pages + [""] * (end - start_page + 1))[: end - start_page + 1]
         result = {
             "material_id": material_id,
             "filename": row["filename"],
@@ -471,22 +577,49 @@ class Materials:
             "total_pages": total,
             "start_page": start_page,
             "end_page": end,
-            "has_more": end < total or len(text) > max_chars,
-            "text": truncate(text, max_chars),
         }
+        ocr_used = []
+        if pdf is not None:
+            empty = [start_page + i for i, t in enumerate(pages) if not has_text(t)]
+            if empty:
+                ocr_text = self._ocr_pages(material_id, mtime, pdf, empty, max_new=ONDEMAND_OCR_PAGES)
+                for page, text in ocr_text.items():
+                    if has_text(text):
+                        pages[page - start_page] = text
+                        ocr_used.append(page)
+            missing = [start_page + i for i, t in enumerate(pages) if not has_text(t)]
+            if len(missing) == len(pages):
+                result.update({"no_text_layer": True, "hint": NO_TEXT_HINT})
+                if row["kind"] == "ppt":
+                    times = self.page_times(path, start_page, end)
+                    if times:
+                        result["page_times"] = times
+                return result
+        if len(pages) == 1:
+            text = pages[0]
+        else:
+            text = "\n\n".join(
+                f"--- p.{start_page + i} ---\n"
+                + (t.strip() if has_text(t) else f"（無文字層：{NO_TEXT_HINT}）")
+                for i, t in enumerate(pages)
+            )
         if row["kind"] == "transcript":
             warning = detect_asr_warning(text)
             if warning:
                 result["asr_warning"] = warning
             if apply_glossary_fix:
-                fixed, changes = apply_glossary(text, row["course"], self.knowledge, self.db)
-                if changes["replaced"] or changes["marked"]:
-                    result["text"] = truncate(fixed, max_chars)
-                    result["glossary"] = changes
+                text, fixes = apply_glossary(text, row["course"], self.knowledge)
+                if fixes:
+                    result["glossary_fixes"] = fixes[:12]
+        result["has_more"] = end < total or len(text) > max_chars
+        result["text"] = truncate(text, max_chars)
+        if ocr_used:
+            result["ocr_pages"] = ocr_used
         if row["kind"] == "ppt":
             times = self.page_times(path, start_page, end)
             if times:
                 result["page_times"] = times
+            result.update(self.dedup_info(path))
         return result
 
     def render_material_pages(self, material_id, pages, dpi=110):
@@ -564,6 +697,10 @@ class Materials:
                             (mid, row["mtime"]),
                         )
                     continue
+                if ext not in TEXT:  # reuse OCR text kept from an earlier pass over the same file
+                    cached = self._cached_ocr(mid, row["mtime"], [n for n, t in enumerate(pages, 1) if not has_text(t)])
+                    for n, text in cached.items():
+                        pages[n - 1] = text
                 with self.db.connect(write=True) as con:
                     # _scan removes stale pages. Another process may have finished
                     # indexing the same file while text was being extracted.
@@ -600,17 +737,65 @@ class Materials:
             "failed": failed[:20],
         }
 
-    def index_all(self):
-        return self.ensure_indexed(budget=None, convert=True)
+    def ocr_pending(self, budget_pages=None, kinds=("ppt",)) -> dict:
+        """OCR the text-less pages of indexed slide PDFs and put the text into the search index."""
+        if not ocr.enabled():
+            return {"ocr": "unavailable"}
+        with self.db.connect() as con:
+            rows = con.execute(
+                f"""SELECT * FROM materials WHERE indexed_mtime=mtime AND (ocr_mtime IS NULL OR ocr_mtime!=mtime)
+                AND kind IN ({','.join('?' * len(kinds))}) ORDER BY mtime DESC""",
+                kinds,
+            ).fetchall()
+        done_files = done_pages = 0
+        for row in rows:
+            mid, mtime = row["material_id"], row["mtime"]
+            with self.db.connect() as con:
+                empty = [
+                    r["page"]
+                    for r in con.execute("SELECT page,content FROM material_fts WHERE material_id=?", (mid,))
+                    if not has_text(r["content"])
+                ]
+            if budget_pages is not None and done_pages + len(empty) > budget_pages and done_files:
+                break
+            try:
+                path = safe_path(self.root, row["rel_path"])
+                pdf = self.convert_to_pdf(path)
+            except (OSError, ValueError):
+                continue
+            texts = self._ocr_pages(mid, mtime, pdf, empty)
+            if len(texts) < len(empty):  # OCR broke midway; retry on the next pass
+                break
+            with self.db.connect(write=True) as con:
+                current = con.execute("SELECT mtime FROM materials WHERE material_id=?", (mid,)).fetchone()
+                if not current or current["mtime"] != mtime:
+                    continue
+                for page, text in texts.items():
+                    con.execute("DELETE FROM material_fts WHERE material_id=? AND page=?", (mid, page))
+                    con.execute(
+                        "INSERT INTO material_fts VALUES(?,?,?,?,?)", (mid, row["course"], row["filename"], page, text)
+                    )
+                con.execute("UPDATE materials SET ocr_mtime=mtime WHERE material_id=? AND mtime=?", (mid, mtime))
+            done_files += 1
+            done_pages += len(empty)
+        return {"ocr_files": done_files, "ocr_pages": done_pages, "ocr_remaining_files": len(rows) - done_files}
 
-    def search_materials(self, query, course="", limit=12):
+    def index_all(self):
+        report = self.ensure_indexed(budget=None, convert=True)
+        report.update(self.ocr_pending())
+        return report
+
+    def search_materials(self, query, course="", limit=12, debug=False):
         query = checked(query, 160)
-        course = checked(course, 200, True)
+        course = self.resolve_course(course)
         bounded(limit, 1, 50)
         report = self.ensure_indexed(course)
-        variants = self.knowledge.expand(query)[0]
-        units = [u for u in ngram_units(query) if all(u != v.lower() for v in variants)]
-        terms = variants + units
+        variants, concepts = self.knowledge.expand(query)
+        courses = [course] if course else [c["course"] for c in self._courses()]
+        for name in courses:
+            variants += [v for v in reverse_terms(query, name, self.knowledge) if v not in variants]
+        concept_words = list(dict.fromkeys(w for c in concepts for w in c if w not in variants))
+        need = len(concepts) if len(concepts) <= 2 else len(concepts) - 1
         results = []
         with self.db.connect() as con:
             base = """SELECT m.material_id,m.course,m.filename,m.kind,f.page,f.content
@@ -624,27 +809,31 @@ class Materials:
                 return con.execute(base + where + ") LIMIT ?", (course, course, *map(_like, group), cap)).fetchall()
 
             rows = fetch(variants, 1000)
-            if len(rows) < limit and units:
-                rows += fetch(units, 3000)
+            if len(rows) < limit and concept_words:
+                rows += fetch(concept_words, 3000)
             scored = []
             phrase_res = [re.compile(r"\s*".join(map(re.escape, v.split())), re.I) for v in variants]
+            concept_res = [[word_pattern(w) for w in c] for c in concepts]
             for row in rows:
                 text = row["content"]
-                lowered = text.lower()
                 phrase_hits = [v for v, rx in zip(variants, phrase_res) if rx.search(text)]
-                unit_hits = [u for u in units if u in lowered]
-                # Each query concept counts once: the whole phrase (any spelling) or its pieces.
-                coverage = len(unit_hits) / len(units) if units else 0.0
-                score = (10.0 if phrase_hits else 0.0) + 5.0 * coverage
-                if not phrase_hits and units and coverage < 0.5:
+                concept_hits = [c[0] for c, rxs in zip(concepts, concept_res) if any(rx.search(text) for rx in rxs)]
+                if not phrase_hits and len(concept_hits) < max(need, 1):
                     continue
-                first = next((rx.search(text) for rx in phrase_res if rx.search(text)), None)
-                pos = first.start() if first else min((lowered.find(u) for u in unit_hits), default=0)
+                score = (10.0 if phrase_hits else 0.0) + (5.0 * len(concept_hits) / len(concepts) if concepts else 0.0)
+                first = next((m for rx in phrase_res if (m := rx.search(text))), None)
+                if first is None:
+                    first = next((m for rxs in concept_res for rx in rxs if (m := rx.search(text))), None)
+                pos = first.start() if first else 0
                 hit = {k: row[k] for k in ("material_id", "course", "filename", "kind", "page")}
                 hit["score"] = round(score, 2)
-                hit["matched"] = (phrase_hits or unit_hits)[:6]
                 start = max(0, pos - 65)
-                hit["snippet"] = " ".join(text[start : start + 230].split())
+                snippet = " ".join(text[start : start + 230].split())
+                if row["kind"] == "transcript":
+                    snippet = apply_glossary(snippet, row["course"], self.knowledge)[0]
+                hit["snippet"] = snippet
+                if debug:
+                    hit["matched"] = (phrase_hits or concept_hits)[:6]
                 scored.append(hit)
             scored.sort(key=lambda h: (-h["score"], h["filename"], h["page"]))
             seen = set()
@@ -665,22 +854,23 @@ class Materials:
             )
             matched = {r["material_id"] for r in results}
             extra = [dict(r, match="filename") for r in names if r["material_id"] not in matched]
-        index = {
-            "newly_indexed": report["newly_indexed"],
-            "indexed_total": report["indexed_total"],
-            "indexed_pages": report["indexed_pages"],
-            "unindexed_count": report["unindexed_count"],
-            "skipped_large": report["skipped_large"],
-            "skipped_large_count": report["skipped_large_count"],
-            "failed": report["failed"],
-        }
-        return {
-            "hits": (extra + results)[:limit],
-            "searched_terms": terms[:30],
-            **index,
-            "index_note": (
-                "indexed_total = materials whose text is searchable; indexed_pages = searchable pages; "
-                "newly_indexed = materials indexed during this call (0 means already up to date); "
-                "unindexed_count = materials still waiting (office files convert in the background sync)."
-            ),
-        }
+        if not debug:
+            for hit in results:
+                hit.pop("score", None)
+        out = {"hits": (extra + results)[:limit]}
+        if report["unindexed_count"] and not results:
+            out["note"] = f"還有 {report['unindexed_count']} 份教材尚未建索引，稍後再搜可能有更多結果。"
+        if debug:
+            out.update(
+                {
+                    "searched_terms": (variants + concept_words)[:30],
+                    **report,
+                    "index_note": (
+                        "indexed_total = materials whose text is searchable; indexed_pages = searchable pages; "
+                        "newly_indexed = materials indexed during this call; unindexed_count = materials still "
+                        "waiting (office files convert in the background); slide screenshots become searchable "
+                        "after background OCR."
+                    ),
+                }
+            )
+        return out

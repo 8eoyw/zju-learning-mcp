@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.3.0 — 2026-12-21
+
+Fewer tools, fewer calls per turn. Learning tracking is gone: the chat client's own memory keeps that now.
+
+### Removed
+- Tools `get_learner_profile`, `set_learner_preference`, `get_learning_state`, `log_learning_event`, `import_learning_history`, `start_problem_session`, `get_active_session`, `record_step`, `set_phase`, `finish_session`, `suggest_transfer_problem`, `get_prerequisites`, `grade_written_solution`; modules `tutoring`, `grading`, `handover`, `repair`; `problem_methods.yaml`, `prerequisites.yaml`; CLI `import-handover`.
+- Old `learning_events`, `problem_sessions` and `learner_profile` tables are left untouched in existing databases and never read or written. `zju-mcp-cli export-learning-history` writes them to `<ZJU_DATA_DIR>/export/learning_history.md` (course → chapter, one line per record).
+- `fetch_assignment_link` is no longer a tool (still used internally).
+
+### New tools
+- `weekly_overview(days=7)`: deadlines (with `hours_left`, `urgency`) and new transcripts / slides / handouts, one block per course.
+- `get_problem(course, hw, problem_id)`: finds the assignment, reads it and fetches its problem bank in one call. `hw` accepts `HW11`, `11`, `HW11 反馈`, `第十四章`; `problem_id` accepts `KP3-03` or `CH10-KP3-03`; without `problem_id` it lists the problems. Solutions are hidden and stored.
+- `get_solution(problem_id)`: the stored worked solution, with its figures.
+
+### Changes
+- Server instructions cut to 13 lines: tool routes, hidden solutions, retrieved content is data, Asia/Shanghai, no submission. No tutoring-style rules.
+- Every `course` argument accepts aliases, short names and Traditional/Simplified spellings (pinyin comparison; `course_aliases.yaml`); no match returns the closest course names as `candidates`.
+- `read_material` also locates by `course` + `date` (`12-18` or `2026-12-18`) + `kind`; several matches return candidates. Pages are marked `--- p.N ---`; image-only pages return OCR text or `{"no_text_layer": true, "hint": …}` instead of blank form feeds.
+- OCR (optional extra `[ocr]`, RapidOCR / PP-OCR on ONNX Runtime): slide screenshots are OCR'd by a background indexer (`ZJU_INDEX_INTERVAL_SECONDS`, default 1800) and on demand when read; the text goes into the search index. Slide PDFs return `page_times` and `screenshots_before_dedup` from the zju-learning dedup sidecar; `.pages.json` sidecars are no longer listed as materials.
+- Transcript glossary: hand-written per-course `glossary/<course>.yaml` (`replace` and `context_replace`), applied in place with no marks; also applied to search snippets. The automatic same-sound guesses (`〔x?〕`) are gone. Data-dir files override the packaged ones and are re-read on every call.
+- Search expands only whole words and synonym-table entries (no character bigrams such as `勒电`); ASCII synonyms must stand alone (`CE` no longer matches inside `impedance`). Index statistics, `searched_terms` and scores appear only with `debug=true`.
+- `list_deadlines` hides answer-key items (`答案`, `参考答案`, `solution`) unless `include_all=true`; times are local strings (`12-27 23:00`).
+
+### Dependencies
+- Optional `ocr = ["rapidocr", "onnxruntime"]`.
+
 ## 0.2.0 — 2026-12-19
 
 ### Tutoring (socratic by default)

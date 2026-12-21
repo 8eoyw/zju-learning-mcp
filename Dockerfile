@@ -19,7 +19,7 @@ RUN git init vendor/zju-learning-cli \
     && chmod 755 /usr/local/bin/zju
 COPY pyproject.toml README.md LICENSE ./
 COPY zju_mcp/ zju_mcp/
-RUN uv pip install --system --no-cache '.[zju]' \
+RUN uv pip install --system --no-cache '.[zju,ocr]' \
     && groupadd -g 10001 app && useradd -m -u 10001 -g app app \
     && install -d -m 0700 -o app -g app /data /courses /home/app/.config/zju-learning
 
