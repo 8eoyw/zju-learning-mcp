@@ -11,6 +11,8 @@ from urllib.parse import urlsplit
 
 REDIRECTS = (
     "https://chatgpt.com/connector_platform_oauth_redirect,"
+    "https://chatgpt.com/connector/oauth,"
+    "https://chatgpt.com/aip,"
     "https://claude.ai/api/mcp/auth_callback,https://claude.com/api/mcp/auth_callback,"
     "https://oauth-redirect.googleusercontent.com/r,https://oauth-redirect.googleusercontent.com/a,"
     "http://127.0.0.1,http://localhost,https://gemini.google.com,https://vertexaisearch.cloud.google.com"
@@ -42,6 +44,7 @@ class Settings:
     sync_cwd: Path | None = None
     sync_interval_seconds: int = 7200
     lang: str = "zh-CN"
+    log_dir: Path = Path("./logs")
 
     @classmethod
     def from_env(cls):
@@ -101,6 +104,7 @@ class Settings:
             sync_cwd=Path(cwd) if cwd else None,
             sync_interval_seconds=max(300, int(env("SYNC_INTERVAL_SECONDS", 7200))),
             lang=lang,
+            log_dir=Path(env("MCP_LOG_DIR", "./logs")),
         )
         if not 1 <= settings.port <= 65535 or min(settings.access_token_ttl, settings.refresh_token_ttl) < 1:
             raise ValueError("Invalid port or TTL")

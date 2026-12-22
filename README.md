@@ -9,7 +9,9 @@
 ## 特色功能
 
 - **多平台官方网页端直连**：内置 **ChatGPT**、**Claude.ai** 和 **Gemini 网页版**的 OAuth 回呼白名单，支持动态用户端注册（DCR）与 PKCE（S256），不用自建聊天界面；接入步骤见 [连接用户端](#connect)。
-- **11 个工具、一次调用拿到要的东西**：问「这周」用 `weekly_overview`，一次回传各课的截止作业（`hours_left`、`urgency`）与新逐字稿、课堂截图、讲义，每门课一个区块；问某题用 `get_problem(course, hw, problem_id)`，服务器自己串起找作业 → 读作业说明 → 抓外部题库 → 切出该题与题图。
+- **14 个工具、一次调用拿到要的东西**：问「这周」用 `weekly_overview`，一次回传各课的截止作业（`hours_left`、`urgency`）与新逐字稿、课堂截图、讲义，每门课一个区块；问某题用 `get_problem(course, hw, problem_id)`，服务器自己串起找作业 → 读作业说明 → 抓外部题库 → 切出该题与题图。
+- **跨 AI 学习记录**：每门课一个 Markdown 文件，一行一条（`- 日期｜章节｜状态｜备注`），任何接上的 AI 都读写同一份；只能追加，要改请自己打开文件改。不评分、不排复习。
+- **考试日期**：`list_exams` 从教务网（zdbk）读期中、期末的时间、地点与座位；`weekly_overview` 也会列出近期考试。
 - **详解默认隐藏**：`get_problem` 只回题目与题图，详解抓题时就存进数据库，批改学生的解答或学生明说要看答案时才用 `get_solution` 取出。
 - **课程名称怎么写都行**：所有 `course` 参数都吃别名、简称与繁简写法（以拼音比对；别名在 `course_aliases.yaml`，例：电路＝电子电路基础、RF＝射频电路与系统、大物＝大学物理基础Ⅱ）。对不到时回传最接近的课程名称让 AI 重选，不直接报错。
 - **课堂截图可搜索**：智云 PPT（课堂截图组成的 PDF）由背景索引用 RapidOCR（PP-OCR 模型）做中英混排 OCR，结果进全文索引；`read_material` 读到没有文本层的页会回 OCR 文本，没有 OCR 时回 `no_text_layer` 提示改用 `render_material_pages`。截图在 zju-learning 端已去重，每页附 `page_times`（在录像中出现的时间）。
@@ -149,6 +151,7 @@ zju-mcp-cli sync-loop
 | `ZJU_MCP_HOST` / `ZJU_MCP_PORT` | `127.0.0.1` / `8460` |
 | `ZJU_MCP_LANG` | 授权页语言：`zh-CN`（默认）、`zh-TW`、`en` |
 | `ZJU_DATA_DIR` / `ZJU_COURSES_DIR` | `./data` / `./courses` |
+| `ZJU_MCP_LOG_DIR` | 学习记录目录，默认 `./logs`；Compose 设为 `/data/logs` |
 | `ZJU_CLI` / `ZJU_PYTHON` | 优先使用 PATH 中的 `zju`，否则使用 `./vendor/zju-learning-cli/zju.py`；脚本由目前的 Python 解释器运行 |
 | `ZJU_SYNC_INTERVAL_SECONDS` | `sync-loop` 等待秒数，默认 7200，最低 300 |
 | `ZJU_INDEX_INTERVAL_SECONDS` | 背景索引与 OCR 的间隔秒数，默认 1800；`0` 关闭 |
@@ -166,6 +169,9 @@ zju-mcp-cli sync-loop
 | `get_solution` | 读出 `get_problem` 时存下的详解与详解图；只在批改学生解答或学生要求看答案时用 |
 | `list_courses` | 查看课程、文件数量和本机可用性 |
 | `list_deadlines` | 按 UTC+8 查看逾期与即将截止的作业；「答案」「参考答案」「solution」类项目默认不列（`include_all=true` 可看） |
+| `list_exams` | 考试时间、剩余天数、地点、座位；`course` 可空；另列教务网没有排时间的课。缓存 12 小时，强制更新可能让你在浏览器开着的教务网被登出 |
+| `read_learning_log` | 某课最近 `last_n` 条记录（默认 20）与总条数；`course` 留空列出所有有记录的课与最后一条 |
+| `append_learning_log` | 追加一条记录；`status` 只收 `開始`、`讀完`、`複習`、`卡住`，日期由服务器填（UTC+8） |
 | `get_assignment_detail` | 按活动 ID 读取作业要求、内嵌图片、附件和提交状态；给没有外部题库的作业用 |
 | `list_materials` | 按课程、类型或日期（`days` / `since` / `until`）列出文件及已知缺失项 |
 | `search_materials` | 搜索文件名和正文（含 OCR 文本）：只展开整词与同义词表（米勒＝密勒＝Miller），不切字；逐字稿 snippet 套用术语表；索引统计放在 `debug=true` |
@@ -173,7 +179,7 @@ zju-mcp-cli sync-loop
 | `render_material_pages` | 每次将 1–4 页转为图片（电路图、Smith chart、密集公式） |
 | `refresh_zju` | 触发同步，成功后更新待办；可指定单课 |
 
-学习追踪（v0.2 的 learner profile、解题 session 等）已在 v0.3 移除，改由聊天端自己的记忆处理；旧数据可用 `zju-mcp-cli export-learning-history` 导出成 Markdown。
+学习追踪（v0.2 的 learner profile、解题 session 等）已在 v0.3 移除，v0.4 改用只能追加的学习记录，掌握程度交给当下的 AI 判断；旧数据可用 `zju-mcp-cli export-learning-history` 导出成 Markdown。
 
 ## 安全与维护
 

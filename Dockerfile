@@ -2,7 +2,7 @@ FROM python:3.12-slim
 
 COPY --from=ghcr.io/astral-sh/uv:0.9.18 /uv /usr/local/bin/uv
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
-    ZJU_DATA_DIR=/data ZJU_COURSES_DIR=/courses ZJU_OUT=/courses \
+    ZJU_DATA_DIR=/data ZJU_MCP_LOG_DIR=/data/logs ZJU_COURSES_DIR=/courses ZJU_OUT=/courses \
     ZJU_MCP_HOST=0.0.0.0 ZJU_MCP_PORT=8460
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates tzdata poppler-utils libreoffice-core libreoffice-impress \

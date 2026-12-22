@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "zju-mcp"
-version = "0.3.0"
+version = "0.4.0"
 description = "Single-user MCP server for ZJU coursework: deadlines, homework problems, slides and lecture transcripts"
 readme = "README.md"
 license = "MIT"

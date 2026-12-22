@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from .config import Settings, bounded, truncate
+from .courses import resolve
 from .db import Database
 from .ext_fetch import (
     PROBLEM_MARKER_RE,
@@ -21,6 +22,7 @@ from .materials import safe_path
 from .sync import cli_command, invoke, run_sync
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
+EXAM_CACHE_SECONDS = 12 * 3600  # schedules rarely change, and each fetch may sign the student out of zdbk
 ISO_UTC = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|\+00:00)")
 
 
@@ -33,6 +35,13 @@ def local_time(value):
 
 ANSWER_RE = re.compile(r"答案|参考答案|參考答案|解答|题解|題解|solution", re.I)
 CN_DIGITS = {"零": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
+
+
+def current_term():
+    """'2026-2027-1' (autumn/winter, Aug–Jan) or '2026-2027-2' (spring/summer, Feb–Jul)."""
+    now = datetime.now(SHANGHAI)
+    year = now.year if now.month >= 8 else now.year - 1
+    return f"{year}-{year + 1}-{1 if now.month >= 8 or now.month == 1 else 2}"
 
 
 def fmt_local(dt):
@@ -187,6 +196,89 @@ class ZjuBridge:
                 )
         result.sort(key=lambda r: r["hours_left"])
         return {"deadlines": result, **({"hidden_answer_items": hidden} if hidden else {})}
+
+    # ---------- exams ----------
+    def _exam_cache(self):
+        with self.db.connect() as con:
+            hit = con.execute("SELECT value_json,updated_at FROM kv_cache WHERE key='exams'").fetchone()
+        return (json.loads(hit[0]), hit[1]) if hit else (None, 0.0)
+
+    def _exam_rows(self, force=False):
+        """(rows, fetched_at, error). A failed refresh falls back to the last good copy, however old."""
+        rows, fetched = self._exam_cache()
+        if rows is not None and not force and time.time() - fetched < EXAM_CACHE_SECONDS:
+            return rows, fetched, ""
+        try:
+            data = json.loads(self._run("zdbk", "exams", "--json", timeout=60))
+            if not isinstance(data, list) or not all(isinstance(x, dict) for x in data):
+                raise ValueError
+            fresh = [
+                {
+                    "course": re.sub(r"\s*\[补考\]$", "", str(x["name"])),
+                    "term": str(x["term"]),
+                    "exams": [
+                        {k: str(e.get(k) or "") for k in ("kind", "date", "start", "end", "raw", "place", "seat")}
+                        for e in x["exams"]
+                    ],
+                }
+                for x in data
+            ]
+        except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            error = str(exc) if isinstance(exc, RuntimeError) else "Invalid ZJU exams response"
+            if rows is None:
+                raise RuntimeError(error) from None
+            return rows, fetched, error
+        fetched = time.time()
+        with self.db.connect(write=True) as con:
+            con.execute("INSERT OR REPLACE INTO kv_cache VALUES('exams',?,?)", (json.dumps(fresh), fetched))
+        return fresh, fetched, ""
+
+    def enrolled_courses(self):
+        """Course names of the current and later terms, from the cached exam list only (no network)."""
+        rows, _ = self._exam_cache()
+        return sorted({r["course"] for r in rows or [] if r["term"] >= current_term()})
+
+    def list_exams(self, course="", include_past=False, force=False, knowledge=None):
+        if type(include_past) is not bool or type(force) is not bool:
+            raise ValueError("include_past and force_refresh must be boolean")
+        rows, fetched, error = self._exam_rows(force)
+        now, term = datetime.now(SHANGHAI), current_term()
+        if not include_past:
+            rows = [r for r in rows if r["term"] >= term]
+        if (course or "").strip():
+            names = sorted({r["course"] for r in rows})
+            name = resolve(course, [{"course": n, "course_id": ""} for n in names], knowledge)
+            rows = [r for r in rows if r["course"] == name]
+        exams, missing = [], []
+        for r in rows:
+            for e in r["exams"]:
+                item = {"course": r["course"], "type": e["kind"], "term": r["term"]}
+                if e["date"]:
+                    day = datetime.fromisoformat(e["date"]).date()
+                    ended = local_time(e["end"]) < now if e["end"] else day < now.date()
+                    if ended and not include_past:
+                        continue
+                    hours = f" {e['start'][11:]}-{e['end'][11:]}" if e["start"] else ""
+                    item["time"] = f"{e['date']} 周{'一二三四五六日'[day.weekday()]}{hours}"
+                    item["days_left"] = (day - now.date()).days
+                else:  # e.g. '冬第3天(10:30-12:30)' before the calendar is fixed
+                    item["time"] = e["raw"]
+                item["place"] = e["place"] or "未公布"
+                if e["seat"]:
+                    item["seat"] = e["seat"]
+                exams.append(item)
+            if r["term"] == term and not r["exams"]:
+                missing.append(r["course"])
+        exams.sort(key=lambda x: x["time"] if "days_left" in x else "9999")
+        dated = {x["course"] for x in exams if x["term"] == term}
+        missing = sorted(set(missing) - dated)
+        result = {"exams": exams, "updated_at": fmt_local(datetime.fromtimestamp(fetched, SHANGHAI))}
+        if missing:
+            result["no_schedule"] = missing
+            result["no_schedule_note"] = "教務網沒有排考試時間：可能是隨堂考、交論文或尚未公布，不代表不考試"
+        if error:
+            result["warning"] = f"refresh failed, showing the copy from updated_at: {error}"
+        return result
 
     # ---------- assignments and problem banks ----------
     def homework(self, course):

@@ -2,10 +2,13 @@ import hashlib
 import hmac
 import html
 import json
+import logging
 import re
 import secrets
 import time
 from urllib.parse import parse_qs, unquote, urlsplit
+
+log = logging.getLogger("zju_mcp.oauth")
 
 from mcp.server.auth.provider import (
     AccessToken,
@@ -213,6 +216,14 @@ class Provider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshToken,
                 return None
         return client
 
+    def _valid_resource(self, resource: str | None) -> bool:
+        return resource in (
+            None,
+            self.settings.public_url,
+            self.settings.public_url + "/",
+            self.settings.public_url + "/mcp",
+        )
+
     async def register_client(self, client_info: OAuthClientInformationFull) -> None:
         uris = client_info.redirect_uris
         if (
@@ -220,6 +231,7 @@ class Provider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshToken,
             or len(uris) > 16
             or not all(allowed_redirect(str(uri), self.settings.allowed_redirect_prefixes) for uri in uris)
         ):
+            log.warning("DCR rejected invalid_redirect_uri: client=%r uris=%r", client_info.client_name, [str(u) for u in (uris or [])])
             raise RegistrationError("invalid_redirect_uri", "Untrusted redirect URI")
         if client_info.token_endpoint_auth_method is None:
             client_info.token_endpoint_auth_method = (
@@ -231,6 +243,7 @@ class Provider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshToken,
             or client_info.token_endpoint_auth_method
             not in ("none", "client_secret_post", "client_secret_basic")
         ):
+            log.warning("DCR rejected invalid_client_metadata: client=%r auth_method=%r", client_info.client_name, client_info.token_endpoint_auth_method)
             raise RegistrationError("invalid_client_metadata")
         if client_info.token_endpoint_auth_method != "none":
             try:
@@ -248,8 +261,9 @@ class Provider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshToken,
             params.redirect_uri not in (client.redirect_uris or [])
             or not allowed_redirect(str(params.redirect_uri), self.settings.allowed_redirect_prefixes)
             or not re.fullmatch("[A-Za-z0-9_-]{43}", params.code_challenge)
-            or params.resource not in (None, self.settings.public_url + "/mcp")
+            or not self._valid_resource(params.resource)
         ):
+            log.warning("Authorize rejected: client=%r redirect_uri=%r resource=%r", client.client_name, str(params.redirect_uri), params.resource)
             raise AuthorizeError("invalid_request", "Invalid redirect URI, PKCE challenge or resource")
         raw = secrets.token_urlsafe(32)
         now = int(time.time())
@@ -399,7 +413,7 @@ class Provider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshToken,
                 AND revoked=0 AND expires_at>?""",
                 (digest(raw), kind, time.time()),
             ).fetchone()
-        if row and row["resource"] in (None, self.settings.public_url + "/mcp"):
+        if row and self._valid_resource(row["resource"]):
             return model(
                 token=raw,
                 client_id=row["client_id"],

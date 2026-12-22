@@ -8,7 +8,7 @@ Type=simple
 User=zju-mcp
 Group=zju-mcp
 WorkingDirectory=/opt/zju-mcp
-Environment=HOME=/opt/zju-mcp/data ZJU_STATE_DIR=/opt/zju-mcp/zju-config
+Environment=HOME=/opt/zju-mcp/data ZJU_STATE_DIR=/opt/zju-mcp/zju-config ZJU_MCP_LOG_DIR=/opt/zju-mcp/data/logs
 EnvironmentFile=/opt/zju-mcp/.env
 ExecStart=/opt/zju-mcp/.venv/bin/zju-mcp
 Restart=on-failure

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.0 — 2026-12-22
+
+### New tools
+- `list_exams(course="", include_past=False, force_refresh=False)`: midterm and final dates, place and seat from zdbk through `zju zdbk exams --json` (needs a zju-learning-cli with that command). Cached for 12 hours; if a refresh fails the last copy is returned with a `warning`. `weekly_overview` lists exams within its window.
+- `append_learning_log(course, chapter, status, note)` and `read_learning_log(course="", last_n=20)`: one append-only Markdown file per course in `ZJU_MCP_LOG_DIR` (default `./logs`), shared by every connected AI. Status is `開始`, `讀完`, `複習` or `卡住`. No scoring, scheduling, editing or deleting.
+
+### Changes
+- ChatGPT connector: more default redirect prefixes, tolerant OAuth resource check, `/.well-known/oauth-protected-resource` at the root.
+
 ## 0.3.0 — 2026-12-21
 
 Fewer tools, fewer calls per turn. Learning tracking is gone: the chat client's own memory keeps that now.

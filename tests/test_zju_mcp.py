@@ -461,8 +461,11 @@ def test_tool_registry_and_images(settings):
         "read_material",
         "render_material_pages",
         "refresh_zju",
+        "list_exams",
+        "read_learning_log",
+        "append_learning_log",
     }
-    assert len(server.instructions.splitlines()) <= 15
+    assert len(server.instructions.splitlines()) <= 18
     if not all(shutil.which(x) for x in ("pdftoppm", "pdfinfo")):
         pytest.skip("Poppler")
     path = settings.courses_dir / "Circuits/page.pdf"
